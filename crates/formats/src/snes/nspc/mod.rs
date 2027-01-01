@@ -48,6 +48,7 @@ struct Set {
 struct Found {
     /// Where the driver's upload is.
     offset: u32,
+    entry: u16,
     sets: Vec<Set>,
 }
 
@@ -85,7 +86,7 @@ fn sets(rom: Reader, mapping: Mapping) -> Option<Found> {
             sets.push(Set { memory, driver: driver.clone(), songs });
         }
     }
-    Some(Found { offset: engine.offset, sets })
+    Some(Found { offset: engine.offset, entry: engine.entry, sets })
 }
 
 /// The songs in memory. The list has no end mark, but the songs often follow it.
@@ -138,7 +139,7 @@ impl SoundDriver for Nspc {
 
     fn detect(&self, rom: &RomImage) -> Vec<Candidate> {
         let Some(mapping) = Mapping::of(&rom.data) else { return Vec::new() };
-        let Some(Found { offset, sets }) = sets(Reader(&rom.data), mapping) else { return Vec::new() };
+        let Some(Found { offset, sets, .. }) = sets(Reader(&rom.data), mapping) else { return Vec::new() };
         let songs = sets.iter().map(|s| s.songs.len()).sum();
         if songs == 0 { Vec::new() } else { vec![Candidate { offset, songs, confidence: 1.0 }] }
     }
@@ -311,4 +312,24 @@ fn profile(
             echo_filters: (0..filters as u16).map(filter).collect(),
         }),
     }
+}
+
+/// The chip's memory while the game has one song's set loaded.
+#[doc(hidden)]
+pub struct Chip {
+    pub memory: Vec<u8>,
+    /// Where the driver starts.
+    pub entry: u16,
+    /// Number to ask the driver for.
+    pub song: u8,
+    pub early: bool,
+}
+
+/// For running a game's own driver, to compare with ours.
+#[doc(hidden)]
+pub fn chip_memory(image: &RomImage, song: SongId) -> Option<Chip> {
+    let found = sets(Reader(&image.data), Mapping::of(&image.data)?)?;
+    let set = found.sets.get((song.0 / SET_IDS) as usize)?;
+    let early = set.driver.early;
+    Some(Chip { memory: set.memory.data.clone(), entry: found.entry, song: (song.0 % SET_IDS) as u8, early })
 }
