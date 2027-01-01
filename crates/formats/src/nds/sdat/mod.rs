@@ -1,17 +1,20 @@
 //! Nintendo's standard DS sound driver, "Nitro", and its SDAT archives.
 
 mod archive;
+mod bank;
 mod sequence;
+mod wave;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use cartwright_core::{Category, DriverProfile, Param, ParamSpec, Project, Song, SongId, SongOrigin};
+use cartwright_core::{BankId, Category, DriverProfile, Param, ParamSpec, Project, Song, SongId, SongOrigin};
 
 use crate::parsed;
 use crate::rom::Reader;
 use crate::{Candidate, Progress, RomImage, SoundDriver, System};
 use archive::{Archive, Kind, Start};
+use bank::BankLoader;
 
 /// The driver's clock, which steps songs and envelopes.
 const FRAME_RATE: f64 = 33_513_982.0 / (64.0 * 2728.0);
@@ -76,22 +79,40 @@ impl SoundDriver for Sdat {
     ) -> Result<Project> {
         let archive =
             Archive::open(Reader(&image.data), candidate.offset).context("the archive is damaged")?;
-        let total = candidate.songs;
+        let banks = archive.count(Kind::Bank);
+        let total = banks as usize + candidate.songs;
+        // Songs need their instruments first, to know how long some notes last.
+        let mut loader = BankLoader::new(archive);
+        for index in 0..banks {
+            progress(Progress { done: index as usize, total });
+            loader.load(index);
+        }
+
         let mut songs: BTreeMap<SongId, Song> = BTreeMap::new();
         let mut warnings = Vec::new();
         let mut varied = 0;
+        let mut missing: BTreeSet<(u16, u16)> = BTreeSet::new();
         let mut add = |song: Found, songs: &mut BTreeMap<SongId, Song>| {
-            progress(Progress { done: songs.len(), total });
+            progress(Progress { done: banks as usize + songs.len(), total });
             let Found { id, name, file, at, start } = song;
             let Some(base) = file.u32(0x18) else { return };
             let data = Reader(file.0.get(base as usize..).unwrap_or_default());
-            let read = sequence::parse(data, at);
+            let ring = |program: u16, key: u8| loader.ring(start.bank, program, key);
+            let read = sequence::parse(data, at, &ring);
             varied += usize::from(read.varies);
             for (number, track) in &read.tracks {
                 let title = |w: &String| format!("{name}, track {}: {w}", number + 1);
                 warnings.extend(track.warnings.iter().map(title));
             }
-            songs.insert(id, build_song(id, name, &start, read));
+            let bank = BankId(start.bank.into());
+            let programs = loader.banks.get(&bank).map(|b| &b.programs);
+            for note in read.tracks.iter().flat_map(|(_, t)| &t.notes) {
+                let program = note.program.unwrap_or(0);
+                if programs.is_none_or(|p| !p.contains_key(&program)) {
+                    missing.insert((start.bank, program));
+                }
+            }
+            songs.insert(id, build_song(id, name, &start, read, programs.map(|p| (bank, p))));
         };
         for index in 0..archive.count(Kind::Sequence) {
             let Some(info) = archive.info(Kind::Sequence, index) else { continue };
@@ -128,8 +149,13 @@ impl SoundDriver for Sdat {
             }
         }
 
+        let mut all = std::mem::take(&mut loader.warnings);
+        all.append(&mut warnings);
+        for (bank, program) in missing {
+            all.push(format!("Instrument {program} of bank {bank} is played but doesn't exist"));
+        }
         if varied > 0 {
-            warnings.push(format!(
+            all.push(format!(
                 "{varied} songs or effects change with the game or by chance; one version of each was read"
             ));
         }
@@ -139,10 +165,10 @@ impl SoundDriver for Sdat {
             source: Some(image.source_info(candidate.offset)),
             driver: profile(self),
             songs,
-            instruments: BTreeMap::new(),
-            banks: BTreeMap::new(),
-            samples: BTreeMap::new(),
-            warnings,
+            instruments: loader.instruments,
+            banks: loader.banks,
+            samples: loader.samples,
+            warnings: all,
         })
     }
 }
@@ -155,10 +181,18 @@ struct Found<'a> {
     start: Start,
 }
 
-fn build_song(id: SongId, name: String, start: &Start, read: sequence::Parsed) -> Song {
+type Programs<'a> = &'a BTreeMap<u16, cartwright_core::InstrumentId>;
+
+fn build_song(
+    id: SongId,
+    name: String,
+    start: &Start,
+    read: sequence::Parsed,
+    bank: Option<(BankId, Programs)>,
+) -> Song {
     let (numbers, parsed): (Vec<u8>, Vec<_>) = read.tracks.into_iter().unzip();
     let tempo = parsed::tempo(&parsed, sequence::DEFAULT_BPM);
-    let mut tracks = parsed::tracks(parsed, None);
+    let mut tracks = parsed::tracks(parsed, bank.map(|(_, programs)| programs));
     for (track, number) in tracks.iter_mut().zip(numbers) {
         track.name = format!("Track {}", number + 1);
     }
@@ -169,7 +203,7 @@ fn build_song(id: SongId, name: String, start: &Start, read: sequence::Parsed) -
         ticks_per_quarter: sequence::TICKS_PER_QUARTER,
         tempo,
         tracks,
-        bank: None,
+        bank: bank.map(|(id, _)| id),
         reverb: None,
         volume: start.volume,
         priority: start.priority,
@@ -192,6 +226,8 @@ fn profile(driver: &Sdat) -> DriverProfile {
         ticks_per_quarter: sequence::TICKS_PER_QUARTER,
         max_tracks: sequence::MAX_TRACKS.into(),
         max_sample_voices: 16,
+        max_pulse_voices: 6,
+        max_noise_voices: 2,
         mix_rate: OUTPUT_RATE,
         frame_rate: FRAME_RATE,
         master_volume: 1.0,

@@ -128,7 +128,7 @@ impl<'a> VoiceLoader<'a> {
             (KEY_SPLIT, _) => "Multi-sample",
             (DRUM_KIT, _) => "Drum kit",
             (_, Source::Sample { .. }) => "Sampled",
-            (_, Source::Square { .. }) => "Square",
+            (_, Source::Square { .. } | Source::Pulse { .. }) => "Square",
             (_, Source::Wave { .. }) => "Wave",
             (_, Source::Noise { .. }) => "Noise",
         }
@@ -234,6 +234,7 @@ impl<'a> VoiceLoader<'a> {
             velocity_low: 0,
             velocity_high: 127,
             fixed_key: None,
+            root_key: None,
             pan: None,
             source,
             envelope,

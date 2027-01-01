@@ -279,7 +279,7 @@ impl Project {
             found.push(format!("{} tracks; the console plays {}", song.tracks.len(), driver.max_tracks));
         }
         // Starts and ends of notes, per voice pool: samples, then the chip channels.
-        let mut changes: [Vec<(u32, i32)>; 5] = Default::default();
+        let mut changes: [Vec<(u32, i32)>; 6] = Default::default();
         for track in &song.tracks {
             for note in &track.notes {
                 let zone = track
@@ -293,13 +293,15 @@ impl Project {
                     Source::Square { sweep: None, .. } => 2,
                     Source::Wave { .. } => 3,
                     Source::Noise { .. } => 4,
+                    Source::Pulse { .. } => 5,
                 };
                 changes[pool].push((note.start, 1));
                 changes[pool].push((note.start.saturating_add(note.length), -1));
             }
         }
-        let names = ["sampled", "square 1", "square 2", "wave", "noise"];
-        let limits = [driver.max_sample_voices.into(), 1, 1, 1, 1];
+        let names = ["sampled", "square 1", "square 2", "wave", "noise", "pulse"];
+        let limits = [driver.max_sample_voices, 1, 1, 1, driver.max_noise_voices, driver.max_pulse_voices]
+            .map(i32::from);
         for (pool, (name, mut changes)) in names.into_iter().zip(changes).enumerate() {
             // Ends sort before starts, so notes that merely touch don't overlap.
             changes.sort_unstable();

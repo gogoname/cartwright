@@ -169,6 +169,7 @@ fn source_name(project: &Project, zone: &Zone) -> String {
         Source::Square { duty, .. } => {
             format!("Square wave, {}", ["12.5%", "25%", "50%", "75%"][usize::from(*duty & 3)])
         }
+        Source::Pulse { eighths } => format!("Pulse wave, {}%", f32::from(*eighths) * 12.5),
         Source::Wave { .. } => "Custom wave".into(),
         Source::Noise { short: true } => "Metallic noise".into(),
         Source::Noise { short: false } => "Noise".into(),
@@ -189,7 +190,7 @@ fn show_zone(ui: &mut Ui, project: &Project, zone: &Zone) {
                 ui.weak(format!(
                     "{:.0} Hz, {seconds:.2} s at {}, {pitch}",
                     sample.rate,
-                    key_name(sample.root_key)
+                    key_name(zone.root_key.unwrap_or(sample.root_key))
                 ));
             }
         }
@@ -200,7 +201,7 @@ fn show_zone(ui: &mut Ui, project: &Project, zone: &Zone) {
                 steps.iter().flat_map(|b| [b >> 4, b & 15]).flat_map(|n| [level(n); 8]).collect();
             waveform(ui, &shape.into(), None);
         }
-        Source::Square { .. } | Source::Noise { .. } => {}
+        Source::Square { .. } | Source::Pulse { .. } | Source::Noise { .. } => {}
     }
     ui.add_space(6.0);
     let (values, note) = match zone.envelope {
@@ -211,6 +212,10 @@ fn show_zone(ui: &mut Ui, project: &Project, zone: &Zone) {
         Envelope::Psg { attack, decay, sustain, release } => {
             ([attack, decay, sustain, release], "0 to 15. Higher is slower; sustain is a volume")
         }
+        Envelope::Nitro { attack, decay, sustain, release } => (
+            [attack, decay, sustain, release],
+            "0 to 127. Higher is faster; sustain is a volume. A release of 255 lets the sound play to its end",
+        ),
     };
     ui.horizontal(|ui| {
         for (name, value) in ["Attack", "Decay", "Sustain", "Release"].into_iter().zip(values) {

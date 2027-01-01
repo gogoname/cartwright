@@ -127,11 +127,71 @@ fn sums_decide_what_plays() {
 }
 
 #[test]
-fn joined_notes_last_until_the_next_one() {
+fn notes_without_a_length_last_as_long_as_their_sound() {
+    // A tenth of a second at 120 beats a minute is 9.6 ticks.
+    let one_shot = song(&[0x81, 1, 60, 100, 0, 62, 100, 6, FIN]);
+    assert_eq!(spans(&one_shot.tracks[0]), [(0, 10, 60), (10, 6, 62)]);
+    // Joined notes last until the next one.
     let joined =
         song(&[0xC7, 0, 0xC8, 1, 60, 100, 0, 0x80, 24, 62, 100, 0, 0x80, 24, 0xC8, 0, 0x80, 24, FIN]);
     assert_eq!(spans(&joined.tracks[0]), [(0, 24, 60), (24, 24, 62)]);
     assert_eq!(joined.tracks[0].automation[&Param::Legato].len(), 2);
+}
+
+#[test]
+fn instruments_of_every_kind() {
+    let mut card = card(&[&[60, 100, 24, FIN]]);
+    let part = |kind: u8, body: Vec<u8>| [vec![kind, 0], body].concat();
+    // Starts at 1000; codes 7 (step 7: +13) and 8 (-2 at step 16) follow.
+    let packed = [&[2u8, 1, 0, 0, 47, 8, 1, 0, 1, 0, 0, 0][..], &[0xE8, 3, 0, 0], &[0x87, 0, 0, 0]].concat();
+    let drums =
+        [vec![36, 37], part(1, sound(1, 36, ENVELOPE, 0)), part(3, sound(0, 60, ENVELOPE, 64))].concat();
+    let split = [
+        vec![59, 127, 0, 0, 0, 0, 0, 0],
+        part(1, sound(0, 48, ENVELOPE, 64)),
+        part(1, sound(1, 72, ENVELOPE, 64)),
+    ]
+    .concat();
+    card.waves.push(packed);
+    card.instruments.extend([
+        (0, vec![]),
+        (2, sound(3, 60, [1, 2, 3, 255], 127)),
+        (16, drums),
+        (17, split),
+        (1, sound(2, 60, ENVELOPE, 64)),
+        (1, sound(0, 60, ENVELOPE, 64)), // the same as the first
+    ]);
+    card.names = vec!["SEQ_SE_BEEP"];
+    let project = extract(card.finish());
+    assert_eq!(project.warnings, Vec::<String>::new());
+    let song = &project.songs[&SongId(0)];
+    assert_eq!((song.name.as_str(), song.category), ("SEQ_SE_BEEP", Category::SoundEffect));
+    let programs = &project.banks[&BankId(0)].programs;
+    assert_eq!(programs.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4, 5, 6, 7]);
+    assert_eq!(programs[&0], programs[&7]);
+    let get = |program: u16| &project.instruments[&programs[&program]];
+    let sample = |zone: &Zone| match zone.source {
+        Source::Sample { sample, .. } => &project.samples[&sample],
+        _ => panic!("not a sample"),
+    };
+
+    let looped = sample(&get(0).zones[0]);
+    assert_eq!((&looped.pcm[..], looped.loop_start), (&[0, 100, 200, -300][..], Some(2)));
+    assert!((looped.rate - 7998.57).abs() < 0.01);
+    let pulse = &get(3).zones[0];
+    assert_eq!((&pulse.source, pulse.pan), (&Source::Pulse { eighths: 4 }, Some(63)));
+    assert_eq!(pulse.envelope, Envelope::Nitro { attack: 1, decay: 2, sustain: 3, release: 255 });
+    let drums = get(4);
+    assert!(drums.is_drum_kit());
+    assert_eq!(
+        (drums.zones[0].key_low, drums.zones[0].root_key, drums.zones[0].pan),
+        (36, Some(36), Some(-64))
+    );
+    assert_eq!(drums.zones[1].source, Source::Noise { short: false });
+    let split: Vec<_> = get(5).zones.iter().map(|z| (z.key_low, z.key_high, z.root_key)).collect();
+    assert_eq!(split, [(0, 59, Some(48)), (60, 127, Some(72))]);
+    let packed = sample(&get(6).zones[0]);
+    assert_eq!((&packed.pcm[..2], packed.pcm.len(), packed.loop_start), (&[1011, 1009][..], 8, Some(0)));
 }
 
 #[test]

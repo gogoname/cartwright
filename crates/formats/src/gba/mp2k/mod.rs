@@ -170,6 +170,8 @@ fn profile(driver: &Mp2k, mode: detect::SoundMode) -> DriverProfile {
         ticks_per_quarter: 24,
         max_tracks: MAX_TRACKS.into(),
         max_sample_voices: mode.voices.into(),
+        max_pulse_voices: 0,
+        max_noise_voices: 1,
         mix_rate: mode.mix_rate,
         frame_rate: FRAME_RATE,
         master_volume: f32::from(mode.volume + 1) / 16.0,

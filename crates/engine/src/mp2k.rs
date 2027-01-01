@@ -595,7 +595,8 @@ impl Console for Mp2k {
         };
         let envelope = match voicing.envelope {
             Envelope::Mp2k { attack, decay, sustain, release }
-            | Envelope::Psg { attack, decay, sustain, release } => {
+            | Envelope::Psg { attack, decay, sustain, release }
+            | Envelope::Nitro { attack, decay, sustain, release } => {
                 [attack, decay, sustain, release].map(i32::from)
             }
         };

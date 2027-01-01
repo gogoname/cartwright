@@ -7,6 +7,8 @@ use crate::rom::Reader;
 pub(super) enum Kind {
     Sequence = 0,
     SequenceArchive = 1,
+    Bank = 2,
+    WaveArchive = 3,
     Player = 4,
 }
 
@@ -25,6 +27,7 @@ pub(super) struct Archive<'a> {
 /// How to start one sequence.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Start {
+    pub bank: u16,
     pub volume: u8,
     pub priority: u8,
     pub player: u8,
@@ -85,6 +88,12 @@ impl<'a> Archive<'a> {
         read_start(self.data, info + 4)
     }
 
+    /// The four wave archives that a bank takes its samples from.
+    pub fn wave_archives(self, bank: u32) -> Option<[u16; 4]> {
+        let at = |i: u32| self.data.u16(bank + 4 + i * 2);
+        Some([at(0)?, at(1)?, at(2)?, at(3)?])
+    }
+
     fn text(self, at: u32) -> Option<String> {
         let bytes = self.data.0.get(at as usize..)?;
         let end = bytes.iter().take(LONGEST_NAME).position(|b| *b == 0)?;
@@ -126,6 +135,6 @@ pub(super) fn sequence_list(file: Reader) -> Vec<Option<(u32, Start)>> {
 }
 
 fn read_start(data: Reader, at: u32) -> Option<Start> {
-    let [_, _, volume, priority, _, player] = data.array(at)?;
-    Some(Start { volume: volume.min(127), priority, player })
+    let [low, high, volume, priority, _, player] = data.array(at)?;
+    Some(Start { bank: u16::from_le_bytes([low, high]), volume: volume.min(127), priority, player })
 }

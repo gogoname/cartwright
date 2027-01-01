@@ -37,7 +37,8 @@ pub(super) struct Parsed {
     pub varies: bool,
 }
 
-pub(super) fn parse(data: Reader, start: u32) -> Parsed {
+/// `ring` gives the seconds a program and key sound for, or `None` for ever.
+pub(super) fn parse(data: Reader, start: u32, ring: &dyn Fn(u16, u8) -> Option<f64>) -> Parsed {
     let mut waiting = VecDeque::from([(0, start, 0, [None; 32])]);
     let mut opened = 1u16;
     let mut tempo: Vec<TempoPoint> = Vec::new();
@@ -46,6 +47,7 @@ pub(super) fn parse(data: Reader, start: u32) -> Parsed {
     while let Some((number, at, tick, variables)) = waiting.pop_front() {
         let mut parser = Parser {
             data,
+            ring,
             at,
             tick,
             variables,
@@ -112,6 +114,7 @@ enum Width {
 
 struct Parser<'a> {
     data: Reader<'a>,
+    ring: &'a dyn Fn(u16, u8) -> Option<f64>,
     at: u32,
     tick: u32,
     variables: Variables,
@@ -445,9 +448,20 @@ impl Parser<'_> {
         if self.legato {
             self.close_notes();
         }
-        let length = length.max(0) as u32;
-        // It sounds until something stops it.
-        let endless = length == 0;
+        let mut length = length.max(0) as u32;
+        let mut endless = false;
+        if length == 0 {
+            // It sounds until its sample ends, which for most is soon.
+            let shifted = (i32::from(key) + self.transpose).clamp(0, 127) as u8;
+            let bpm = self.tempo.iter().rfind(|t| t.tick <= self.tick).map_or(DEFAULT_BPM, |t| t.bpm);
+            match (self.ring)(self.program, shifted) {
+                Some(seconds) => {
+                    let ticks = seconds * bpm / 60.0 * f64::from(TICKS_PER_QUARTER);
+                    length = ticks.ceil().clamp(1.0, f64::from(MAX_TICKS)) as u32;
+                }
+                None => endless = true,
+            }
+        }
         if endless || self.legato {
             self.open.push(self.out.notes.len());
         }

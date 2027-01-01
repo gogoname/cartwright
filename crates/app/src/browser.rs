@@ -84,6 +84,7 @@ pub fn instrument_kind(project: &Project, id: InstrumentId) -> &'static str {
         [zone] => match zone.source {
             Source::Sample { .. } => "sample",
             Source::Square { .. } => "square",
+            Source::Pulse { .. } => "pulse",
             Source::Wave { .. } => "wave",
             Source::Noise { .. } => "noise",
         },

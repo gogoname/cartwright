@@ -64,13 +64,15 @@ impl SoundBank {
                             reverse: *reverse,
                         },
                         Source::Square { duty, sweep } => Sound::Square { duty: duty & 3, sweep: *sweep },
+                        // Not played yet.
+                        Source::Pulse { .. } => return None,
                         Source::Wave { steps } => Sound::Wave(*steps),
                         Source::Noise { short } => Sound::Noise { short: *short },
                     };
-                    let root_key = match &zone.source {
+                    let root_key = zone.root_key.unwrap_or(match &zone.source {
                         Source::Sample { sample, .. } => project.samples[sample].root_key,
                         _ => 60,
-                    };
+                    });
                     Some(Voicing { zone: zone.clone(), sound, root_key, envelope: zone.envelope })
                 };
                 instrument.zones.iter().filter_map(voicing).collect()

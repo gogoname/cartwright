@@ -47,8 +47,13 @@ pub struct DriverProfile {
     pub name: String,
     pub ticks_per_quarter: u16,
     pub max_tracks: u16,
-    /// Voices that can play samples.
+    /// Voices that can play samples. On some consoles these play everything.
     pub max_sample_voices: u16,
+    /// Voices among them that can play a [`Source::Pulse`].
+    #[serde(default)]
+    pub max_pulse_voices: u16,
+    #[serde(default = "one")]
+    pub max_noise_voices: u16,
     /// Rate at which the console mixes samples, in Hz.
     pub mix_rate: u32,
     /// Envelope and sequencer updates per second.
@@ -235,6 +240,9 @@ pub struct Zone {
     pub velocity_high: u8,
     /// Drums play at this key whichever key triggers them.
     pub fixed_key: Option<u8>,
+    /// Key at which a sample plays at its own rate, if not the sample's `root_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_key: Option<u8>,
     /// -64 (left) to 63 (right), added to the track's pan.
     pub pan: Option<i8>,
     pub source: Source,
@@ -258,6 +266,10 @@ pub enum Source {
         /// Raw sweep register. Only the first square channel has one.
         sweep: Option<u8>,
     },
+    /// A pulse that is high for this many eighths of its cycle, 0 to 7.
+    Pulse {
+        eighths: u8,
+    },
     /// 32 four-bit steps, high nibble first.
     Wave {
         steps: [u8; 16],
@@ -276,6 +288,8 @@ pub enum Envelope {
     Mp2k { attack: u8, decay: u8, sustain: u8, release: u8 },
     /// Game Boy channels: 16 volume steps.
     Psg { attack: u8, decay: u8, sustain: u8, release: u8 },
+    /// Nintendo DS: every stage in decibels, 0 to 127. Release 255 rings to the end.
+    Nitro { attack: u8, decay: u8, sustain: u8, release: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -289,6 +303,10 @@ pub struct Sample {
     pub address: Option<u32>,
     #[serde(skip, default = "empty_pcm")]
     pub pcm: Arc<[i16]>,
+}
+
+fn one() -> u16 {
+    1
 }
 
 fn full_volume() -> u8 {

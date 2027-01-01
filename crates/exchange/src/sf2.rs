@@ -168,7 +168,7 @@ impl Builder<'_> {
         match &zone.source {
             Source::Sample { sample, fixed_rate, reverse } => {
                 let Some(stored) = self.pcm(*sample, *reverse) else { return Vec::new() };
-                let root = self.project.samples[sample].root_key;
+                let root = zone.root_key.unwrap_or(self.project.samples[sample].root_key);
                 let extra = if *fixed_rate {
                     let rate = f64::from(driver.mix_rate);
                     pinned(1200.0 * (rate / stored.rate).log2())
@@ -179,6 +179,8 @@ impl Builder<'_> {
                 };
                 parts.push((low, high, extra, stored));
             }
+            // Not played yet.
+            Source::Pulse { .. } => {}
             Source::Square { duty, .. } => {
                 let bits = DUTY[usize::from(duty & 3)];
                 let steps = std::array::from_fn(|i| if bits >> (i / 4) & 1 != 0 { 15 } else { 0 });
@@ -545,6 +547,7 @@ fn envelope(out: &mut Generators, zone: &Zone, driver: &DriverProfile, wave: boo
             out.push((SUSTAIN, centibels(f64::from(sustain) / 255.0)));
             out.push((RELEASE, time(fall(release))));
         }
+        Envelope::Nitro { .. } => {}
         Envelope::Psg { attack, decay, sustain, release } => {
             // Chip volumes move in even steps instead, so quiet notes reach silence
             // sooner. This is right for a typical note.
