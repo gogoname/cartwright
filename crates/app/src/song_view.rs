@@ -2,7 +2,8 @@
 
 use cartwright_core::{Category, Project, Song, SongId, Track};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
+    self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2,
+    vec2,
 };
 
 use crate::app::{Action, App, PendingEdit};
@@ -29,7 +30,11 @@ impl App {
             if icon_button(ui, star, "Favourite", vec2(24.0, 24.0), false).clicked() {
                 self.actions.push(Action::ToggleFavourite(id));
             }
-            ui.heading(&song.name);
+            let mut name = song.name.clone();
+            let edit = TextEdit::singleline(&mut name).font(TextStyle::Heading).desired_width(360.0);
+            if ui.add(edit).on_hover_text("Click to rename").changed() {
+                self.edits.push(PendingEdit::new(id, "Rename song", move |song| song.name = name).joined());
+            }
             let mut category = song.category;
             egui::ComboBox::from_id_salt("category")
                 .selected_text(match category {

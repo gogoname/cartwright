@@ -1,6 +1,7 @@
 //! The list of songs or instruments on the left.
 
 use cartwright_core::{Category, InstrumentId, Project, Song, SongId, Source};
+use eframe::egui::text::CCursorRange;
 use eframe::egui::{self, Align, Layout, Response, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::app::{Action, App, Tab};
@@ -26,11 +27,35 @@ impl Filter {
     }
 }
 
+/// Something in the list that can be renamed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Item {
+    Song(SongId),
+    Instrument(InstrumentId),
+}
+
+pub struct Rename {
+    pub item: Item,
+    pub text: String,
+    /// The text box hasn't been shown yet.
+    fresh: bool,
+    drawn: bool,
+}
+
+impl Rename {
+    pub fn new(item: Item, text: String) -> Self {
+        Self { item, text, fresh: true, drawn: false }
+    }
+}
+
 pub struct Browser {
     pub filter: Filter,
     pub song_search: String,
     pub instrument_search: String,
     pub only_song_instruments: bool,
+    pub rename: Option<Rename>,
+    /// Row to bring into view next frame.
+    scroll_to: Option<usize>,
 }
 
 impl Default for Browser {
@@ -40,6 +65,8 @@ impl Default for Browser {
             song_search: String::new(),
             instrument_search: String::new(),
             only_song_instruments: false,
+            rename: None,
+            scroll_to: None,
         }
     }
 }
@@ -73,11 +100,84 @@ pub fn song_instruments(song: &Song) -> Vec<InstrumentId> {
     found
 }
 
-/// A row's name, filling what is left of the row.
-fn name_cell(ui: &mut Ui, row: f32, name: &str, selected: bool) -> Response {
+impl Browser {
+    /// Drops whatever filter hides an item, so it can be renamed in place.
+    pub fn reveal(&mut self, project: &Project, item: Item) {
+        match item {
+            Item::Song(id) => {
+                self.song_search.clear();
+                if !project.songs.get(&id).is_some_and(|song| self.filter.accepts(song)) {
+                    self.filter = Filter::All;
+                }
+            }
+            Item::Instrument(_) => {
+                self.instrument_search.clear();
+                self.only_song_instruments = false;
+            }
+        }
+    }
+
+    fn scroll_area(&mut self, id: &str, row: f32) -> ScrollArea {
+        let area = ScrollArea::vertical().id_salt(id).auto_shrink(false);
+        match self.scroll_to.take() {
+            // Leave a few rows above for context.
+            Some(index) => area.vertical_scroll_offset(index.saturating_sub(4) as f32 * row),
+            None => area,
+        }
+    }
+
+    /// Call after drawing the list, with the row being renamed if it's listed.
+    fn after_list(&mut self, index: Option<usize>, actions: &mut Vec<Action>) {
+        let Some(rename) = &mut self.rename else { return };
+        if !std::mem::take(&mut rename.drawn) {
+            match index {
+                Some(index) if rename.fresh => self.scroll_to = Some(index),
+                // Scrolled or filtered away: keep what was typed.
+                _ => actions.push(Action::Rename(rename.item, rename.text.clone())),
+            }
+        }
+    }
+}
+
+/// A row's name, or a text box while it's being renamed.
+fn name_cell(
+    ui: &mut Ui,
+    row: f32,
+    (item, name, selected): (Item, &str, bool),
+    rename: &mut Option<Rename>,
+    actions: &mut Vec<Action>,
+) -> Option<Response> {
     let size = egui::vec2(ui.available_width(), row);
     ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
-        ui.add(egui::Button::selectable(selected, name).truncate())
+        let Some(editing) = rename.as_mut().filter(|r| r.item == item) else {
+            let response = ui.add(egui::Button::selectable(selected, name).truncate());
+            response.context_menu(|ui| {
+                if let Item::Song(id) = item
+                    && ui.button("Play").clicked()
+                {
+                    actions.push(Action::PlaySong(id));
+                }
+                if ui.add(egui::Button::new("Rename").shortcut_text("F2")).clicked() {
+                    actions.push(Action::StartRename(item));
+                }
+            });
+            return Some(response);
+        };
+        editing.drawn = true;
+        let mut output = TextEdit::singleline(&mut editing.text).id_salt("rename").show(ui);
+        if std::mem::take(&mut editing.fresh) {
+            output.response.request_focus();
+            let all = CCursorRange::select_all_str(&editing.text);
+            output.state.cursor.set_char_range(Some(all));
+            output.state.store(ui.ctx(), output.response.id);
+        } else if output.response.lost_focus() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *rename = None;
+            } else {
+                actions.push(Action::Rename(item, editing.text.clone()));
+            }
+        }
+        None
     })
     .inner
 }
@@ -137,7 +237,7 @@ impl App {
             return;
         }
         let row = ui.spacing().interact_size.y;
-        let area = ScrollArea::vertical().id_salt("songs").auto_shrink(false);
+        let area = self.browser.scroll_area("songs", row + ui.spacing().item_spacing.y);
         area.show_rows(ui, row, songs.len(), |ui, range| {
             for (id, song) in &songs[range] {
                 ui.horizontal(|ui| {
@@ -147,17 +247,22 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.weak(clock(song.duration()));
-                        let response = name_cell(ui, row, &song.name, self.song == Some(*id));
+                        let cell = (Item::Song(*id), song.name.as_str(), self.song == Some(*id));
+                        let (rename, actions) = (&mut self.browser.rename, &mut self.actions);
+                        let Some(response) = name_cell(ui, row, cell, rename, actions) else { return };
                         if response.double_clicked() {
                             self.actions.push(Action::PlaySong(*id));
                         } else if response.clicked() {
                             self.actions.push(Action::SelectSong(*id));
                         }
-                        response.on_hover_text("Double-click to play");
+                        response.on_hover_text("Double-click to play, right-click for more");
                     });
                 });
             }
         });
+        let renaming = self.browser.rename.as_ref().map(|r| r.item);
+        let index = songs.iter().position(|row| renaming == Some(Item::Song(row.0)));
+        self.browser.after_list(index, &mut self.actions);
     }
 
     fn show_instrument_list(&mut self, ui: &mut Ui) {
@@ -191,18 +296,24 @@ impl App {
             return;
         }
         let row = ui.spacing().interact_size.y;
-        let area = ScrollArea::vertical().id_salt("instruments").auto_shrink(false);
+        let area = self.browser.scroll_area("instruments", row + ui.spacing().item_spacing.y);
         area.show_rows(ui, row, instruments.len(), |ui, range| {
             for (id, name, kind) in &instruments[range] {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(*kind).weak().small());
-                        if name_cell(ui, row, name, self.instrument == Some(*id)).clicked() {
+                        let cell = (Item::Instrument(*id), *name, self.instrument == Some(*id));
+                        let (rename, actions) = (&mut self.browser.rename, &mut self.actions);
+                        let Some(response) = name_cell(ui, row, cell, rename, actions) else { return };
+                        if response.clicked() {
                             self.actions.push(Action::SelectInstrument(*id));
                         }
                     });
                 });
             }
         });
+        let renaming = self.browser.rename.as_ref().map(|r| r.item);
+        let index = instruments.iter().position(|row| renaming == Some(Item::Instrument(row.0)));
+        self.browser.after_list(index, &mut self.actions);
     }
 }

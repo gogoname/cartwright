@@ -6,7 +6,7 @@ use cartwright_core::{Category, InstrumentId, Song, SongId, Touched};
 use cartwright_engine::{Mode, Player};
 use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui, ViewportCommand};
 
-use crate::browser::Browser;
+use crate::browser::{Browser, Item, Rename};
 use crate::document::{Document, Loading};
 use crate::instrument_view::Playing;
 use crate::timeline::Timeline;
@@ -29,8 +29,11 @@ pub enum Action {
     PlaySong(SongId),
     SelectInstrument(InstrumentId),
     ToggleFavourite(SongId),
+    NameInstrument(InstrumentId, String),
     Undo,
     Redo,
+    StartRename(Item),
+    Rename(Item, String),
     TogglePlay,
     Seek(u32),
     Reload,
@@ -43,12 +46,18 @@ pub enum Action {
 pub struct PendingEdit {
     song: SongId,
     label: &'static str,
+    /// Undone together with the edits of the same kind around it.
+    join: bool,
     edit: Box<dyn FnOnce(&mut Song)>,
 }
 
 impl PendingEdit {
     pub fn new(song: SongId, label: &'static str, edit: impl FnOnce(&mut Song) + 'static) -> Self {
-        Self { song, label, edit: Box::new(edit) }
+        Self { song, label, join: false, edit: Box::new(edit) }
+    }
+
+    pub fn joined(self) -> Self {
+        Self { join: true, ..self }
     }
 }
 
@@ -185,12 +194,16 @@ impl App {
     }
 
     fn apply_edit(&mut self, pending: PendingEdit) {
-        let PendingEdit { song: id, label, edit } = pending;
+        let PendingEdit { song: id, label, join, edit } = pending;
         let before = self.snapshot();
         let Some(document) = &mut self.document else { return };
-        document.history.seal();
+        if !join {
+            document.history.seal();
+        }
         let result = document.history.edit_song(&mut document.project, id, label, edit);
-        document.history.seal();
+        if !join {
+            document.history.seal();
+        }
         let Some(((), changed)) = result else { return };
         if changed && self.song == Some(id) {
             self.song_changed(before);
@@ -225,12 +238,20 @@ impl App {
         let Some(document) = &mut self.document else { return };
         let (history, project) = (&mut document.history, &mut document.project);
         let touched = if backwards { history.undo(project) } else { history.redo(project) };
-        if let Some(Touched::Song(id)) = touched {
-            if self.tab != Tab::Songs {
-                self.release_keys();
-                self.tab = Tab::Songs;
+        match touched {
+            Some(Touched::Song(id)) => {
+                if self.tab != Tab::Songs {
+                    self.release_keys();
+                    self.tab = Tab::Songs;
+                }
+                self.show_changed_song(id, before);
             }
-            self.show_changed_song(id, before);
+            Some(Touched::Instrument(id)) => {
+                self.release_keys();
+                self.tab = Tab::Instruments;
+                self.instrument = Some(id);
+            }
+            None => {}
         }
     }
 
@@ -238,7 +259,8 @@ impl App {
     fn show_changed_song(&mut self, id: SongId, before: (usize, u32)) {
         if self.song == Some(id) {
             self.song_changed(before);
-        } else {
+        } else if let Some(document) = &self.document {
+            self.browser.reveal(&document.project, Item::Song(id));
             self.select_song(id);
         }
     }
@@ -311,7 +333,49 @@ impl App {
         self.document.as_ref().is_some_and(|d| d.history.is_modified())
     }
 
+    fn rename(&mut self, item: Item, name: &str) {
+        self.browser.rename = None;
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        match item {
+            Item::Song(id) => self.apply_edit(PendingEdit::new(id, "Rename song", |song| {
+                song.name = name;
+            })),
+            Item::Instrument(id) => {
+                if let Some(document) = &mut self.document {
+                    document.history.seal();
+                    document.history.rename_instrument(&mut document.project, id, &name);
+                    document.history.seal();
+                }
+            }
+        }
+    }
+
+    /// Keeps a name still being typed, so saving or switching away can't lose it.
+    fn finish_rename(&mut self) {
+        if let Some(Rename { item, text, .. }) = self.browser.rename.take() {
+            self.rename(item, &text);
+        }
+    }
+
+    fn start_rename(&mut self, item: Item) {
+        let Some(document) = &self.document else { return };
+        let name = match item {
+            Item::Song(id) => document.project.songs.get(&id).map(|s| &s.name),
+            Item::Instrument(id) => document.project.instruments.get(&id).map(|i| &i.name),
+        };
+        if let Some(name) = name {
+            self.browser.reveal(&document.project, item);
+            self.browser.rename = Some(Rename::new(item, name.clone()));
+        }
+    }
+
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        if !matches!(action, Action::Rename(..)) {
+            self.finish_rename();
+        }
         // Opening or quitting would lose changes, so ask first.
         if matches!(action, Action::OpenDialog | Action::Open(_) | Action::Quit) && self.is_modified() {
             self.dialog = Some(Dialog::Unsaved(action));
@@ -353,8 +417,15 @@ impl App {
             Action::ToggleFavourite(id) => self.apply_edit(PendingEdit::new(id, "Star song", |song| {
                 song.favourite = !song.favourite;
             })),
+            Action::NameInstrument(id, name) => {
+                if let Some(document) = &mut self.document {
+                    document.history.rename_instrument(&mut document.project, id, &name);
+                }
+            }
             Action::Undo => self.undo(true),
             Action::Redo => self.undo(false),
+            Action::StartRename(item) => self.start_rename(item),
+            Action::Rename(item, name) => self.rename(item, &name),
             Action::TogglePlay => {
                 let ended = self.document.as_ref().zip(self.song).is_some_and(|(document, id)| {
                     let song = &document.project.songs[&id];
@@ -449,6 +520,9 @@ impl App {
         self.actions.extend(dropped.map(Action::Open));
 
         let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing {
+            self.finish_rename();
+        }
         if closing && self.is_modified() && !self.may_close {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Unsaved(Action::Quit));
@@ -490,6 +564,13 @@ impl App {
                         self.actions.push(action);
                     }
                 }
+            }
+            if !typing && input.consume_key(Modifiers::NONE, Key::F2) {
+                let item = match self.tab {
+                    Tab::Songs => self.song.map(Item::Song),
+                    Tab::Instruments => self.instrument.map(Item::Instrument),
+                };
+                self.actions.extend(item.map(Action::StartRename));
             }
             if !typing && self.song.is_some() {
                 if input.consume_key(Modifiers::NONE, Key::Space) {
@@ -760,6 +841,24 @@ mod tests {
             self.settle();
         }
 
+        fn press(&mut self, key: Key) {
+            for pressed in [true, false] {
+                let modifiers = Modifiers::NONE;
+                self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+            self.settle();
+        }
+
+        /// Position of a row in the side list.
+        fn row(&self, text: &str) -> Rect {
+            let listed = |(t, r): &&(String, Rect)| t == text && r.left() < 290.0 && r.top() < 700.0;
+            self.texts.iter().find(listed).unwrap_or_else(|| panic!("no row {text:?}")).1
+        }
+
+        fn name(&self, id: u32) -> &str {
+            &self.app.document.as_ref().unwrap().project.songs[&SongId(id)].name
+        }
+
         fn click(&mut self, text: &str) {
             let found = self.texts.iter().find(|(t, _)| t == text);
             let at = found.unwrap_or_else(|| panic!("no {text:?} among {:?}", self.texts)).1.center();
@@ -824,6 +923,43 @@ mod tests {
         window.settle();
         assert!(window.shows("That didn't work"));
         assert!(window.app.document.is_some(), "a failed open keeps the current project");
+    }
+
+    #[test]
+    fn renaming_in_the_list() {
+        let mut window = Window::new();
+        window.press(Key::F2);
+        assert!(window.app.browser.rename.is_some());
+        // The old name is selected, so typing replaces it. Space must not start playback.
+        window.frame(vec![Event::Text("Title theme".into())]);
+        window.press(Key::Enter);
+        assert_eq!(window.name(0), "Title theme");
+        assert!(window.app.is_modified() && window.app.browser.rename.is_none());
+
+        window.press(Key::F2);
+        window.frame(vec![Event::Text("Oops".into())]);
+        window.press(Key::Escape);
+        assert_eq!(window.name(0), "Title theme");
+
+        // Right-click another song, which must not select it.
+        let at = window.row("Song 001").center();
+        window.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let button = PointerButton::Secondary;
+            window.frame(vec![Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+        }
+        window.settle();
+        window.click("Rename");
+        window.frame(vec![Event::Text("Battle".into())]);
+        window.app.actions.push(Action::Tab(Tab::Instruments)); // Switching away keeps it.
+        window.settle();
+        assert_eq!((window.name(1), window.app.song), ("Battle", Some(SongId(0))));
+
+        window.press(Key::F2);
+        window.frame(vec![Event::Text("Lead".into())]);
+        window.press(Key::Enter);
+        let project = &window.app.document.as_ref().unwrap().project;
+        assert_eq!(project.instruments[&InstrumentId(0)].name, "Lead");
     }
 
     #[test]

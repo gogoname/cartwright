@@ -1,9 +1,9 @@
 //! The selected instrument: its sounds, and a keyboard to try it.
 
 use cartwright_core::{Envelope, Project, Source, Zone};
-use eframe::egui::{self, Grid, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Grid, RichText, ScrollArea, TextEdit, TextStyle, Ui};
 
-use crate::app::App;
+use crate::app::{Action, App};
 use crate::browser::{instrument_kind, song_instruments};
 use crate::widgets::{TYPING_KEYS, key_name, keyboard, waveform};
 
@@ -49,7 +49,11 @@ impl App {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.heading(&instrument.name);
+            let mut name = instrument.name.clone();
+            let edit = TextEdit::singleline(&mut name).font(TextStyle::Heading).desired_width(360.0);
+            if ui.add(edit).on_hover_text("Click to rename").changed() {
+                self.actions.push(Action::NameInstrument(id, name));
+            }
             ui.weak(kind);
         });
         ui.add_space(8.0);
