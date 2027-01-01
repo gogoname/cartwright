@@ -79,6 +79,13 @@ impl Lane {
                 Param::EchoFilter => "Echo filter",
                 Param::PitchModulation => "Follow track before",
                 Param::Stall => "Stall vibrato and slides",
+                Param::LfoPause => "Vibrato step time",
+                Param::TremoloPause => "Tremolo step time",
+                Param::SlideStep => "Slide step",
+                Param::SlideLength => "Slide steps",
+                Param::SlideBack => "Slide steps back",
+                Param::SlidePause => "Slide step time",
+                Param::SlideDelay => "Slide delay",
             },
         }
     }

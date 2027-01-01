@@ -13,12 +13,15 @@ use crate::synth::Console;
 
 mod chip;
 mod nspc;
+mod rare;
 mod smoothing;
 mod square;
 
 pub use chip::shape;
 use chip::{CHIP_RATE, CHIP_VOICES, Chip, LONGEST_ECHO, MAX_VOICES, START_DELAY, Stage, Voice};
 pub(crate) use nspc::Nspc;
+pub(crate) use rare::Rare;
+pub use rare::slide_bends;
 pub(crate) use square::Square;
 
 const DEFAULT_BPM: f64 = 120.0;
@@ -43,6 +46,8 @@ pub(crate) trait Driver: Send + Sized {
     const FRAME: u32;
     /// Whether changing to other noise also changes the notes that are held.
     const NOISE_FOLLOWS: bool = false;
+    /// Whether the chip sets the volume of the whole song, which leaves out the echo.
+    const MASTER_IN_CHIP: bool = false;
 
     fn new(profile: &DriverProfile) -> Self;
     fn set(track: &mut Self::Track, param: Param, value: i32);
@@ -145,6 +150,7 @@ impl<D: Driver> Snes<D> {
     fn set(&mut self, track: usize, param: Param, value: i32) {
         let echo = &mut self.chip.echo.settings;
         match param {
+            Param::MasterVolume if D::MASTER_IN_CHIP => self.chip.main_volume = value.clamp(0, 127) as u8,
             Param::MasterVolume => self.driver.set_master(value),
             Param::EchoLeft => echo.volume[0] = value,
             Param::EchoRight => echo.volume[1] = value,
@@ -398,6 +404,7 @@ pub struct Trace {
     /// How many ticks have been played.
     pub ticks: u32,
     pub voices: [Registers; CHIP_VOICES],
+    pub main_volume: u8,
     /// Volume left and right, feedback, and which voices are sent there.
     pub echo: [u8; 4],
 }
@@ -412,10 +419,14 @@ pub fn trace(
     updates: usize,
     phase: u8,
 ) -> Vec<Trace> {
-    if profile.id == "square" {
-        Snes::<Square>::new(profile, bank, sequence, CHIP_RATE, Mode::Faithful).trace(updates, phase)
-    } else {
-        Snes::<Nspc>::new(profile, bank, sequence, CHIP_RATE, Mode::Faithful).trace(updates, phase)
+    fn run<D: Driver>(snes: Snes<D>, updates: usize, phase: u8) -> Vec<Trace> {
+        snes.trace(updates, phase)
+    }
+    let (rate, mode) = (CHIP_RATE, Mode::Faithful);
+    match profile.id.as_str() {
+        "square" => run(Snes::<Square>::new(profile, bank, sequence, rate, mode), updates, phase),
+        "rare" => run(Snes::<Rare>::new(profile, bank, sequence, rate, mode), updates, phase),
+        _ => run(Snes::<Nspc>::new(profile, bank, sequence, rate, mode), updates, phase),
     }
 }
 
@@ -439,6 +450,7 @@ impl<D: Driver> Snes<D> {
                         held: voice.held() && (voice.stage == Stage::Attack || voice.level > 0),
                     }
                 }),
+                main_volume: self.chip.main_volume,
                 echo: [echo.volume[0] as u8, echo.volume[1] as u8, echo.feedback as u8, self.chip.sent as u8],
             };
             for _ in 0..D::FRAME {

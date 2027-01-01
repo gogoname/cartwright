@@ -137,6 +137,16 @@ fn earthbound() {
 }
 
 #[test]
+fn donkey_kong_country() {
+    let Some(project) = extract("DONKEY KONG COUNTRY") else { return };
+    assert_eq!(project.warnings, Vec::<String>::new());
+    // Songs give some of the samples more than one tuning.
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (27, 118, 69));
+    assert!(project.songs.values().all(|song| song.note_count() > 0));
+    assert_notes_resolve(&project);
+}
+
+#[test]
 fn final_fantasy_iii() {
     let Some(project) = extract("FINAL FANTASY 3") else { return };
     assert_eq!(project.warnings, Vec::<String>::new());

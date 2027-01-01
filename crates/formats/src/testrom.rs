@@ -1,7 +1,7 @@
 //! Builds small artificial ROMs for tests, so no game data is needed.
 
 use crate::gba;
-use crate::snes::square;
+use crate::snes::{rare, square};
 
 pub const BASE: u32 = 0x0800_0000;
 
@@ -441,6 +441,82 @@ impl SquareCard {
             rom.extend([0; 31]);
         }
         rom.resize(rom.len().next_multiple_of(BANK), 0);
+        rom
+    }
+}
+
+/// A made-up SNES game with a sound driver of Rare's kind, which is only its tables.
+/// Sample 1 is a looped square wave of 16 samples that is always there, and sample 2 a
+/// click that every song loads.
+pub struct RareCard {
+    /// Each is the data of up to eight voices.
+    pub songs: Vec<Vec<Vec<u8>>>,
+}
+
+impl RareCard {
+    /// Where the data of a song's first voice goes.
+    pub const START: u16 = rare::SONG + 18;
+    /// The tempo of 120 beats a minute, which every song starts with.
+    const TEMPO: u8 = 205;
+
+    /// The chip's pitch for each semitone, from 1.
+    pub fn pitch(semitone: u8) -> u16 {
+        (4096.0 * ((f64::from(semitone) - 37.0) / 12.0).exp2()).min(16_383.0) as u16
+    }
+
+    fn song(voices: &[Vec<u8>]) -> Vec<u8> {
+        // Voices that aren't used end at once.
+        let voices: Vec<&[u8]> = (0..8).map(|i| voices.get(i).map_or(&[0][..], Vec::as_slice)).collect();
+        let starts = voices.iter().scan(Self::START, |at, voice| {
+            let start = *at;
+            *at += voice.len() as u16;
+            Some(start)
+        });
+        let mut data: Vec<u8> = starts.flat_map(u16::to_le_bytes).collect();
+        data.extend([Self::TEMPO, 0]);
+        data.extend(voices.concat());
+        let header = [data.len() as u16, rare::SONG];
+        header.into_iter().flat_map(u16::to_le_bytes).chain(data).collect()
+    }
+
+    pub fn finish(&self) -> Vec<u8> {
+        const BANK: usize = 0x10000;
+        let mut rom = vec![0; BANK * 2];
+        rom[0xFFC0..0xFFD5].copy_from_slice(b"RARE CARD            ");
+        rom[0xFFDC..0xFFE0].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+        let mut put = |at: u16, bytes: &[u8]| {
+            rom[BANK + usize::from(at)..][..bytes.len()].copy_from_slice(bytes);
+        };
+        // As the console sees it.
+        let address = |at: u16| [at as u8, (at >> 8) as u8, 0xC1];
+        put(rare::COMMANDS - rare::DRIVER, &rare::HANDLERS.map(u16::to_le_bytes).concat());
+        let pitches: Vec<u8> = (1..=61).flat_map(|i| Self::pitch(i).to_le_bytes()).collect();
+        put(rare::FIRST_PITCH + 2 - rare::DRIVER, &pitches);
+
+        let tables = [
+            (&rare::FIND_SONG[..], 0x2000),
+            (&rare::FIND_LIST[..], 0x2400),
+            (&rare::FIND_SHARED[..], 0x2800),
+            (&rare::FIND_SAMPLE[..], 0x2C00),
+        ];
+        for (i, (code, table)) in (0..).zip(tables) {
+            let mut parts = address(table).into_iter();
+            let byte = |c: &u16| if *c == rare::ANY { parts.next().unwrap_or(0) } else { *c as u8 };
+            put(0x1000 + i * 0x20, &code.iter().map(byte).collect::<Vec<_>>());
+        }
+        put(0x2800, &[1, 0, 0xFF, 0xFF]);
+        put(0x3400, &[2, 0, 0xFF, 0xFF]);
+        put(0x2C03, &[address(0x3000), address(0x3020)].concat());
+        put(0x3000, &[0, 0, 9, 0, 0xB3, 0x77, 0x77, 0x77, 0x77, 0x99, 0x99, 0x99, 0x99]);
+        put(0x3020, &[0, 0, 9, 0, 0xA1, 0x70, 0, 0, 0, 0, 0, 0, 0]);
+        let mut at = 0x4000;
+        for (i, voices) in (0..).zip(&self.songs) {
+            let song = Self::song(voices);
+            put(0x2000 + i * 3, &address(at));
+            put(0x2400 + i * 2, &0x3400u16.to_le_bytes());
+            put(at, &song);
+            at += song.len() as u16;
+        }
         rom
     }
 }

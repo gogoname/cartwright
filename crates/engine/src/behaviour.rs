@@ -18,6 +18,7 @@ pub struct Behaviour {
 impl Behaviour {
     pub fn of(driver: &DriverProfile) -> Self {
         let speed = f64::from(driver.param(Param::LfoSpeed).map_or(22, |s| s.default));
+        let pause = f64::from(driver.param(Param::LfoPause).map_or(1, |s| s.default.max(1)));
         match driver.id.as_str() {
             "nitro" => Self {
                 curved_volume: true,
@@ -41,6 +42,16 @@ impl Behaviour {
                 // The setting is how many updates it takes to get to the far side.
                 vibrato_hertz: driver.frame_rate / (speed.max(1.0) * 2.0),
                 vibrato_cents: 50.0,
+            },
+            "rare" => Self {
+                curved_volume: false,
+                reverb: false,
+                song_volume: false,
+                // The setting is how many steps it takes to get to the far side.
+                vibrato_hertz: driver.frame_rate / (speed.max(1.0) * 2.0 * pause),
+                // Each step is a fixed part of the chip's pitch, so this is for the key
+                // that plays samples at their own rate.
+                vibrato_cents: 1200.0 * (1.0 + 127.0 * speed / 2.0 / 4096.0).log2(),
             },
             _ => Self {
                 curved_volume: false,

@@ -153,6 +153,18 @@ pub enum Param {
     /// Keeps vibrato and slides where they are on this one tick, as some drivers do
     /// while they read that a note goes on.
     Stall,
+    /// Updates between two steps of the vibrato or tremolo, for drivers that count
+    /// both.
+    LfoPause,
+    TremoloPause,
+    /// Notes slide by this much of the chip's pitch in each step.
+    SlideStep,
+    /// How many steps, and how many of those go the other way at the start.
+    SlideLength,
+    SlideBack,
+    /// Updates between two steps, and before the first.
+    SlidePause,
+    SlideDelay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -271,7 +271,7 @@ pub struct Chip<Note> {
     pub bent: u32,
     pub echo: Echo,
     filters: Vec<[i8; 8]>,
-    main_volume: u8,
+    pub main_volume: u8,
     counter: u32,
     noise: i32,
 }

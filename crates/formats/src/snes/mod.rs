@@ -1,5 +1,6 @@
 mod brr;
 pub mod nspc;
+pub mod rare;
 pub mod square;
 mod upload;
 

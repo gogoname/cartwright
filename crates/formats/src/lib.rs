@@ -50,7 +50,7 @@ pub trait SoundDriver: Sync {
 }
 
 pub fn drivers() -> &'static [&'static dyn SoundDriver] {
-    &[&gba::mp2k::Mp2k, &nds::sdat::Sdat, &snes::nspc::Nspc, &snes::square::Square]
+    &[&gba::mp2k::Mp2k, &nds::sdat::Sdat, &snes::nspc::Nspc, &snes::square::Square, &snes::rare::Rare]
 }
 
 /// Finds the driver most likely to be in use.

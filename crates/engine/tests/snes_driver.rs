@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use cartwright_core::{Project, Song, SongId, Track};
 use cartwright_engine::snes::{Trace, trace};
 use cartwright_engine::{Sequence, SoundBank};
-use cartwright_formats::snes::{nspc, square};
+use cartwright_formats::snes::{nspc, rare, square};
 use cartwright_formats::{RomImage, System, detect};
 use spc700::Spc700;
 
 /// Samples this slow can't be heard.
 const TOO_LOW: i32 = 0x10;
-/// Seconds of each song to compare.
+/// Seconds of each song to compare. Rare's are few enough to go on until they loop.
 const SECONDS: f64 = 60.0;
+const RARE_SECONDS: f64 = 420.0;
 
 /// What the driver has told the chip after one update.
 struct Frame {
@@ -57,8 +58,24 @@ fn start_square(rom: &RomImage, song: SongId) -> (Spc700, usize) {
     (cpu, 0x47)
 }
 
+/// The same for Rare's.
+fn start_rare(rom: &RomImage, song: SongId) -> (Spc700, usize) {
+    let (mut memory, entry) = rare::chip_memory(rom, song).expect("the song came from this ROM");
+    // It starts once the first port changes from what it was, so say that was 0.
+    let read = usize::from(entry) + 4;
+    assert_eq!(memory[read..read + 2], [0xE4, 0xF4]);
+    memory[read..read + 2].copy_from_slice(&[0xE8, 0]);
+    let mut cpu = Spc700::new(memory, entry);
+    cpu.ports = [1, 0xFE, 0, 0];
+    (cpu, 0x26)
+}
+
 fn run_driver(project: &Project, rom: &RomImage, song: SongId, updates: usize) -> Vec<Frame> {
-    let start = if project.driver.id == "square" { start_square } else { start_nspc };
+    let start = match project.driver.id.as_str() {
+        "square" => start_square,
+        "rare" => start_rare,
+        _ => start_nspc,
+    };
     let (mut cpu, phase) = start(rom, song);
     let mut frames = Vec::new();
     while frames.len() < updates + 500 {
@@ -89,7 +106,8 @@ fn compare(project: &Project, rom: &RomImage, id: SongId, verbose: bool) -> Scor
     let song = &project.songs[&id];
     let bank = Arc::new(SoundBank::new(project));
     let sequence = Arc::new(Sequence::new(project, song, &bank));
-    let updates = (project.driver.frame_rate * SECONDS) as usize;
+    let seconds = if project.driver.id == "rare" { RARE_SECONDS } else { SECONDS };
+    let updates = (project.driver.frame_rate * seconds) as usize;
     let real = run_driver(project, rom, id, updates);
     let ours = |phase| trace(&project.driver, bank.clone(), sequence.clone(), updates, phase);
 
@@ -195,6 +213,11 @@ fn score(ours: &[Trace], real: &[Frame], late: usize, song: &Song, verbose: bool
         let playing = |t: &Track| t.loop_range.is_some() || trace.ticks < t.end;
         let used = song.tracks.iter().enumerate().filter(|(_, t)| playing(t));
         let used = used.fold(0, |used, (i, _)| used | 1u8 << i);
+        let main = real[i + late].dsp[0x0C];
+        if trace.main_volume != main && trace.voices.iter().any(|v| v.held) {
+            score.wrong_echo += 1;
+            show(3, format_args!("{i} (tick {}): main volume {} not {main}", trace.ticks, trace.main_volume));
+        }
         let [left, right, feedback, sent] = [0x2C, 0x3C, 0x0D, 0x4D].map(|r| real[i + late].dsp[r]);
         let echo = [left, right, feedback, sent & used];
         let mut told = trace.echo;
