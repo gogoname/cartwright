@@ -62,7 +62,9 @@ Click a track's name to edit its notes.
 | Drag a note, or its right edge | Move or resize it |
 | Right-click | Delete a note, or a point in the lane below |
 | Arrow keys | Move the selection; Shift+Up/Down by an octave |
-| Ctrl+C, X, V, D, A | Copy, cut, paste at the playhead, duplicate, select all |
+| Ctrl+C, Ctrl+X | Copy or cut the selected notes |
+| Ctrl+V | Paste where the mouse points, or at the playhead if it isn't over the notes |
+| Ctrl+D, Ctrl+A | Duplicate the selection, select all |
 | D, S, Q | Draw, Select, Quantise |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Scroll | Move through pitch |

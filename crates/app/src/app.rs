@@ -1519,12 +1519,14 @@ mod tests {
         assert_eq!(window.app.editor.selection, Selection::from([1]));
         window.frame(vec![Event::Copy]);
         let copied = window.copied.clone().expect("nothing copied");
+        window.frame(vec![Event::PointerMoved(Pos2::new(5.0, 5.0))]);
         window.frame(vec![Event::Paste(copied)]);
         window.settle();
         assert_eq!(window.notes(), [(0, 96, 60), (0, 96, 64), (96, 96, 64)], "pastes at the playhead");
         window.frame(vec![Event::Paste("some other text".into())]);
         window.settle();
         assert_eq!(window.notes().len(), 3);
+        assert!(window.shows("no copied notes"));
 
         // With nothing selected, the lane changes whatever is dragged over.
         window.press(Key::Escape);
@@ -1545,6 +1547,45 @@ mod tests {
         }
         window.settle();
         assert_eq!(window.notes().len(), 2);
+    }
+
+    #[test]
+    fn pasting_several_notes_at_the_pointer() {
+        let mut window = Window::new();
+        window.click("Track 1");
+        window.drag(window.at(1, 67), window.at(12, 67), Modifiers::NONE);
+        window.drag(window.at(12, 70), window.at(24, 70), Modifiers::NONE);
+        window.drag(window.at(2, 72), window.at(22, 65), Modifiers::CTRL | Modifiers::COMMAND);
+        assert_eq!(window.app.editor.selection.len(), 2);
+        let before = window.notes();
+        window.frame(vec![Event::Copy]);
+        let copied = window.copied.clone().expect("nothing copied");
+
+        // Snapped to where the pointer is, keeping their keys, rhythm and the selection.
+        window.frame(vec![Event::PointerMoved(window.at(50, 58))]);
+        window.frame(vec![Event::Paste(copied.clone())]);
+        window.settle();
+        let added: Vec<_> = window.notes().into_iter().filter(|n| !before.contains(n)).collect();
+        assert_eq!(added, [(48, 12, 67), (60, 12, 70)]);
+        assert_eq!(window.app.editor.selection.len(), 2, "what was pasted is selected, ready to move");
+
+        // Again in the same place would only double them.
+        window.frame(vec![Event::Paste(copied.clone())]);
+        window.settle();
+        assert_eq!(window.notes().len(), before.len() + 2);
+        assert!(window.shows("already here"));
+
+        // One step undoes the whole paste.
+        window.command(Key::Z);
+        assert_eq!(window.notes(), before);
+
+        // Another track of the same song takes them too.
+        window.click("Track 3");
+        window.frame(vec![Event::PointerMoved(window.at(100, 58))]);
+        window.frame(vec![Event::Paste(copied)]);
+        window.settle();
+        let notes = window.notes();
+        assert!(notes.contains(&(96, 12, 67)) && notes.contains(&(108, 12, 70)), "{notes:?}");
     }
 
     #[test]

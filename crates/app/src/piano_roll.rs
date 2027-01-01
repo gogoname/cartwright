@@ -7,7 +7,7 @@ use cartwright_core::{
 };
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, Popup, PopupCloseBehavior, Pos2, Rect,
-    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::app::{App, PendingEdit};
@@ -171,6 +171,8 @@ pub struct Editor {
     pub sounding: Option<u8>,
     search: String,
     from_playhead: bool,
+    /// Tick under the pointer while it is over the notes.
+    pointer: Option<u32>,
     pub message: Option<String>,
     /// Where things were last drawn, for tests to aim at.
     #[cfg(test)]
@@ -196,6 +198,7 @@ impl Default for Editor {
             sounding: None,
             search: String::new(),
             from_playhead: false,
+            pointer: None,
             message: None,
             #[cfg(test)]
             place: None,
@@ -383,6 +386,7 @@ impl App {
         let (pressed, down, erase) =
             ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_down()));
         let hit = pointer.filter(|_| response.contains_pointer()).and_then(|at| grid.hit(track, at));
+        editor.pointer = pointer.filter(|_| response.contains_pointer()).map(|at| timeline.tick(rect, at.x));
         if editor.drag.is_none()
             && let Some((_, edge)) = hit
         {
@@ -761,6 +765,23 @@ impl App {
             })
             .response
             .on_hover_text("Hold Alt to ignore snapping");
+            ui.horizontal(|ui| {
+                let some = !editor.selection.is_empty();
+                for (name, enabled, hint, command) in [
+                    ("Copy", some, "Copy the selected notes (Ctrl+C)", ViewportCommand::RequestCopy),
+                    ("Cut", some, "Copy the selected notes and remove them (Ctrl+X)", ViewportCommand::RequestCut),
+                    (
+                        "Paste",
+                        true,
+                        "Paste notes at the playhead. Ctrl+V pastes at the mouse pointer",
+                        ViewportCommand::RequestPaste,
+                    ),
+                ] {
+                    if ui.add_enabled(enabled, egui::Button::new(name)).on_hover_text(hint).clicked() {
+                        ui.ctx().send_viewport_cmd(command);
+                    }
+                }
+            });
             ui.checkbox(&mut editor.show_others, "Other tracks");
             ui.horizontal(|ui| {
                 let quantise = egui::Button::new("Quantise");
@@ -843,7 +864,7 @@ impl App {
                 match event {
                     Event::Copy => copy = true,
                     Event::Cut => (copy, remove) = (true, true),
-                    Event::Paste(text) => paste = notes_from_text(text, song.ticks_per_quarter),
+                    Event::Paste(text) => paste = Some(notes_from_text(text, song.ticks_per_quarter)),
                     _ => {}
                 }
             }
@@ -906,10 +927,22 @@ impl App {
                 }),
             );
         }
-        if let Some(notes) = paste {
-            let (notes, message) = place(track, notes, position / snap * snap);
-            editor.message = message;
-            push("Paste notes", Box::new(move |track| Some(track.add_notes(notes))));
+        match paste {
+            Some(Some(notes)) => {
+                let at = editor.pointer.unwrap_or(position) / snap * snap;
+                let (notes, message) = place(track, notes, at);
+                editor.message = message;
+                if !notes.is_empty() {
+                    // The playhead may be off screen; the pointer never is.
+                    let (first, last) = self.timeline.visible();
+                    if editor.pointer.is_none() && !(first..last).contains(&at) {
+                        self.timeline.centre_on(at.into());
+                    }
+                    push("Paste notes", Box::new(move |track| Some(track.add_notes(notes))));
+                }
+            }
+            Some(None) => editor.message = Some("There are no copied notes to paste.".into()),
+            None => {}
         }
         self.edits.extend(edits);
     }
@@ -930,16 +963,24 @@ fn quantise_edit(editor: &Editor, id: SongId, song: &Song) -> PendingEdit {
 }
 
 /// Moves copied notes to `at`. Those past the end of a loop could never be heard or
-/// seen, so they are left out and the user is told.
+/// seen, and those already there would only be doubled, so both are left out and the
+/// user is told.
 fn place(track: &Track, notes: Vec<Note>, at: u32) -> (Vec<Note>, Option<String>) {
     let total = notes.len();
-    let notes: Vec<Note> = notes
+    let mut notes: Vec<Note> = notes
         .into_iter()
         .map(|note| Note { start: note.start.saturating_add(at), ..note })
         .filter(|note| track.loop_range.is_none() || note.start < track.end)
         .collect();
     let lost = total - notes.len();
-    let message = (lost > 0).then(|| format!("{lost} notes didn't fit. Make the song longer first."));
+    let fitting = notes.len();
+    notes.retain(|note| !track.notes.iter().any(|n| (n.start, n.key) == (note.start, note.key)));
+    let message = match lost {
+        0 if fitting > 0 && notes.is_empty() => Some("Those notes are already here.".into()),
+        0 => None,
+        1 => Some("1 note didn't fit. Make the song longer first.".into()),
+        _ => Some(format!("{lost} notes didn't fit. Make the song longer first.")),
+    };
     (notes, message)
 }
 
