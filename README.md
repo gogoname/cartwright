@@ -30,6 +30,7 @@ driver as well as the console.
 | Nintendo DS | Nintendo's standard format (SDAT) | Mario Kart DS, Pokémon Platinum |
 | Super Nintendo | Nintendo's own driver (N-SPC) | A Link to the Past, EarthBound, Super Mario World, Super Metroid |
 | Super Nintendo | Square's driver, in its later version | Final Fantasy III (VI in Japan) |
+| Super Nintendo | Rare's driver, in its first version | Donkey Kong Country |
 
 Known gaps:
 
