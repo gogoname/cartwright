@@ -13,6 +13,7 @@ use crate::document::{Document, Loading};
 use crate::export::{Answer, Choice, Exporting, Finished, Settings};
 use crate::instrument_view::Playing;
 use crate::piano_roll::Editor;
+use crate::recovery::{self, Found, Recovery};
 use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +87,7 @@ enum Dialog {
     Warnings,
     /// Unsaved changes stand in the way of this action.
     Unsaved(Action),
+    Recover(Found),
     Export,
     Exported(Finished),
     /// What to know about a song just imported.
@@ -120,7 +122,13 @@ pub struct App {
     export: Settings,
     exporting: Option<Exporting>,
     dialog: Option<Dialog>,
+    recovery: Option<Recovery>,
+    /// Recovered work being opened, whose copy is no longer needed once it has been.
+    recovering: Option<Found>,
+    /// Older copies to delete once the recovered work is safe again.
+    outdated: Vec<Found>,
     audio_error: Option<String>,
+    recovery_error: Option<String>,
     may_close: bool,
     title: String,
 }
@@ -141,6 +149,10 @@ impl App {
         });
         let mut app = Self::without_audio();
         app.open_audio();
+        if let Some(folder) = recovery::folder() {
+            app.dialog = Recovery::find(&folder).into_iter().next().map(Dialog::Recover);
+            app.recovery = Recovery::new(&folder).ok();
+        }
         app.actions.extend(file.map(Action::Open));
         app
     }
@@ -170,7 +182,11 @@ impl App {
             export: Settings::default(),
             exporting: None,
             dialog: None,
+            recovery: None,
+            recovering: None,
+            outdated: Vec::new(),
             audio_error: None,
+            recovery_error: None,
             may_close: false,
             title: String::new(),
         }
@@ -642,6 +658,7 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        self.recovering = None;
         self.loading = Some(Loading::start(path));
     }
 
@@ -665,10 +682,15 @@ impl App {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        if let Some(document) = &mut self.document
-            && let Err(error) = document.save(path)
-        {
-            self.dialog = Some(Dialog::Error(format!("{error:#}")));
+        if let Some(document) = &mut self.document {
+            match document.save(path) {
+                Ok(()) => {
+                    if let Some(recovery) = &mut self.recovery {
+                        recovery.clear();
+                    }
+                }
+                Err(error) => self.dialog = Some(Dialog::Error(format!("{error:#}"))),
+            }
         }
     }
 
@@ -677,8 +699,21 @@ impl App {
         if let Some(result) = self.loading.as_mut().and_then(Loading::poll) {
             self.loading = None;
             match result {
-                Ok(document) => self.show_document(*document),
-                Err(error) => self.dialog = Some(Dialog::Error(format!("{error:#}"))),
+                Ok(mut document) => {
+                    if let Some(recovery) = &mut self.recovery {
+                        recovery.clear();
+                    }
+                    if let Some(found) = self.recovering.take() {
+                        document.path = found.path.clone();
+                        document.history.mark_unsaved();
+                        self.outdated.push(found);
+                    }
+                    self.show_document(*document);
+                }
+                Err(error) => {
+                    self.recovering = None;
+                    self.dialog = Some(Dialog::Error(format!("{error:#}")));
+                }
             }
         }
         if let Some(result) = self.exporting.as_mut().and_then(Exporting::poll) {
@@ -690,6 +725,16 @@ impl App {
         }
         if self.loading.is_some() || self.exporting.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        if let (Some(recovery), Some(document)) = (&mut self.recovery, &self.document) {
+            self.recovery_error = recovery.update(document).err().or(self.recovery_error.take());
+            if document.history.is_modified() {
+                // Keep coming back even if nothing else happens.
+                ctx.request_repaint_after(Duration::from_secs(5));
+            } else {
+                self.outdated.drain(..).for_each(|found| found.delete());
+            }
         }
 
         if self.player.as_ref().is_some_and(Player::failed) {
@@ -873,6 +918,10 @@ impl App {
                     }
                     ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {error}"));
                 }
+                if let Some(error) = &self.recovery_error {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Autosave isn't working")
+                        .on_hover_text(error);
+                }
                 if let Some(exporting) = &self.exporting {
                     exporting.show(ui);
                 }
@@ -946,6 +995,37 @@ impl App {
                     }
                     ui.add_space(10.0);
                     keep = !ui.button("Close").clicked();
+                }
+                Dialog::Recover(found) => {
+                    ui.heading("Recover unsaved work?");
+                    ui.add_space(6.0);
+                    let minutes = found.saved.elapsed().unwrap_or_default().as_secs() / 60;
+                    let ago = match minutes {
+                        0 => "less than a minute ago".into(),
+                        1 => "a minute ago".into(),
+                        2..120 => format!("{minutes} minutes ago"),
+                        120..2880 => format!("{} hours ago", minutes / 60),
+                        _ => format!("{} days ago", minutes / 1440),
+                    };
+                    ui.label(format!(
+                        "Cartwright closed before changes to \"{}\" were saved. They were last copied {ago}.",
+                        found.name
+                    ));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Recover").clicked() {
+                            keep = false;
+                            self.loading = Some(Loading::start(found.project()));
+                            self.recovering = Some(found.clone());
+                        }
+                        if ui.button("Decide later").clicked() {
+                            keep = false;
+                        }
+                        if ui.button("Delete them").clicked() {
+                            keep = false;
+                            found.delete();
+                        }
+                    });
                 }
                 Dialog::Unsaved(action) => {
                     ui.heading("Save your changes first?");

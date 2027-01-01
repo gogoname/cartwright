@@ -7,6 +7,7 @@ mod document;
 mod export;
 mod instrument_view;
 mod piano_roll;
+mod recovery;
 mod song_view;
 mod timeline;
 mod transport;
