@@ -35,6 +35,7 @@ name = "cartwright-engine"
 version = "0.1.0"
 dependencies = [
  "cartwright-core",
+ "cartwright-formats",
 ]
 
 [[package]]

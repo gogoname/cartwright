@@ -1,13 +1,23 @@
 //! Plays songs the way the original console would.
 
 mod bank;
+mod mp2k;
+mod pcm;
 /// Facts about the Game Boy-style sound chip.
-#[allow(dead_code)] // The synth will use the rest of these.
 pub mod psg;
-#[allow(dead_code)]
 mod sequence;
-#[allow(dead_code)]
 mod sequencer;
+mod synth;
 
 pub use bank::SoundBank;
 pub use sequence::Sequence;
+pub use synth::Synth;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The console's mixing rate, resolution, voice limit and interpolation.
+    #[default]
+    Faithful,
+    /// The same performance, mixed at full quality without a voice limit.
+    Clean,
+}
