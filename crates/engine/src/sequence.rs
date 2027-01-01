@@ -1,0 +1,122 @@
+use cartwright_core::{LoopRange, Param, ParamSpec, Project, Song};
+
+use crate::SoundBank;
+
+/// One song flattened into event lists for the audio thread.
+pub struct Sequence {
+    pub(crate) tracks: Vec<TrackEvents>,
+    /// Tick and beats per minute.
+    pub(crate) tempo: Vec<(u32, f64)>,
+    /// Tempo changes repeat with the longest track.
+    pub(crate) tempo_loop: Option<LoopRange>,
+    /// Starting value of each parameter.
+    pub(crate) defaults: Vec<ParamSpec>,
+    pub(crate) reverb: u8,
+    pub(crate) priority: u8,
+    pub(crate) ticks_per_quarter: u16,
+}
+
+pub(crate) struct TrackEvents {
+    /// Sorted by tick; on one tick, settings come before notes.
+    pub events: Vec<(u32, Event)>,
+    pub loop_range: Option<LoopRange>,
+    pub end: u32,
+}
+
+impl TrackEvents {
+    /// Notes that began before `tick`, counting loops, and still sound at it, with
+    /// the tick each began. Their instruments are filled in.
+    pub fn sounding_at(&self, tick: u64) -> impl Iterator<Item = (u64, Event)> {
+        // The current pass of the track, and the one before if it has looped. For
+        // each: the notes in it, and how much later they play than written.
+        let end = u64::from(self.end);
+        let mut passes = [None, None];
+        match self.loop_range {
+            Some(range) if tick >= u64::from(range.end) => {
+                let length = u64::from(range.end - range.start);
+                let done = (tick - u64::from(range.start)) / length;
+                let start = if done > 1 { range.start } else { 0 };
+                passes = [
+                    Some((start..range.end, (done - 1) * length)),
+                    Some((range.start..range.end, done * length)),
+                ];
+            }
+            Some(_) => passes[1] = Some((0..u32::MAX, 0)),
+            None if tick < end => passes[1] = Some((0..u32::MAX, 0)),
+            None => {}
+        }
+        passes.into_iter().flatten().flat_map(move |(part, shift)| {
+            // Carried over from the end of the loop, unless set again since.
+            let mut current = if shift > 0 { self.instrument_before(part.end) } else { None };
+            self.events.iter().filter_map(move |(at, event)| {
+                if *at >= part.end || (*at < part.start && shift > 0) {
+                    return None;
+                }
+                match *event {
+                    Event::Instrument(instrument) => current = instrument,
+                    Event::Note { length, key, velocity, instrument } => {
+                        let start = u64::from(*at) + shift;
+                        if start < tick && start + u64::from(length) > tick {
+                            let instrument = instrument.or(current);
+                            return Some((start, Event::Note { length, key, velocity, instrument }));
+                        }
+                    }
+                    Event::Param(..) => {}
+                }
+                None
+            })
+        })
+    }
+
+    fn instrument_before(&self, tick: u32) -> Option<u32> {
+        let mut events = self.events.iter().rev().filter(|(at, _)| *at < tick);
+        events.find_map(|(_, event)| match event {
+            Event::Instrument(instrument) => Some(*instrument),
+            _ => None,
+        })?
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Event {
+    Instrument(Option<u32>),
+    Param(Param, i32),
+    Note { length: u32, key: u8, velocity: u8, instrument: Option<u32> },
+}
+
+impl Sequence {
+    pub fn new(project: &Project, song: &Song, bank: &SoundBank) -> Self {
+        let tracks = song
+            .tracks
+            .iter()
+            .map(|track| {
+                let mut events = Vec::new();
+                for change in &track.programs {
+                    let index = change.instrument.and_then(|id| bank.index(id));
+                    events.push((change.tick, Event::Instrument(index)));
+                }
+                for (param, lane) in &track.automation {
+                    events.extend(lane.iter().map(|p| (p.tick, Event::Param(*param, p.value))));
+                }
+                for note in &track.notes {
+                    let instrument = note.instrument.and_then(|id| bank.index(id));
+                    let (length, key, velocity) = (note.length.max(1), note.key, note.velocity);
+                    events.push((note.start, Event::Note { length, key, velocity, instrument }));
+                }
+                events.sort_by_key(|(tick, event)| (*tick, matches!(event, Event::Note { .. })));
+                let loop_range = track.loop_range.filter(|range| range.end > range.start);
+                TrackEvents { events, loop_range, end: track.end }
+            })
+            .collect();
+        let longest = song.tracks.iter().max_by_key(|t| t.end);
+        Self {
+            tracks,
+            tempo_loop: longest.and_then(|t| t.loop_range).filter(|range| range.end > range.start),
+            tempo: song.tempo.iter().map(|t| (t.tick, t.bpm.clamp(1.0, 1000.0))).collect(),
+            defaults: project.driver.params.clone(),
+            reverb: song.reverb.unwrap_or(project.driver.default_reverb),
+            priority: song.priority,
+            ticks_per_quarter: song.ticks_per_quarter.max(1),
+        }
+    }
+}

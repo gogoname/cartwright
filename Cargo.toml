@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/formats"]
+members = ["crates/core", "crates/formats", "crates/engine"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 cartwright-core = { path = "crates/core" }
 cartwright-formats = { path = "crates/formats" }
+cartwright-engine = { path = "crates/engine" }
 anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -20,4 +21,8 @@ lto = "thin"
 
 # Keep our own code quick to compile in dev builds, but optimise dependencies.
 [profile.dev.package."*"]
+opt-level = 2
+
+# The synth is far too slow to test without optimisation.
+[profile.dev.package.cartwright-engine]
 opt-level = 2
