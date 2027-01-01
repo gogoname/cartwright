@@ -198,6 +198,19 @@ impl Song {
         }
     }
 
+    /// Restores what the rest of the program relies on after any edit.
+    pub(crate) fn normalise(&mut self) {
+        self.tempo.sort_by_key(|t| t.tick);
+        self.tempo.dedup_by_key(|t| t.tick);
+        match self.tempo.first_mut() {
+            Some(first) => first.tick = 0,
+            None => self.tempo.push(TempoPoint { tick: 0, bpm: 120.0 }),
+        }
+        for track in &mut self.tracks {
+            track.automation.retain(|_, lane| !lane.is_empty());
+        }
+    }
+
     pub fn tempo_at(&self, tick: u32) -> f64 {
         self.tempo[..self.tempo.partition_point(|t| t.tick <= tick)].last().map_or(120.0, |t| t.bpm)
     }

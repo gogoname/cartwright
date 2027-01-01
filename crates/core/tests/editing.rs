@@ -126,6 +126,63 @@ fn length_and_loops() {
 }
 
 #[test]
+fn undo_and_redo_restore_exactly() {
+    let mut project = project();
+    let original = project.clone();
+    let mut history = History::default();
+    history.edit_song(&mut project, ID, "Move", |s| s.tracks[0].move_notes(&Selection::from([0]), 7, 0));
+    history.seal();
+    let new = history.add_song(&mut project, original.songs[&ID].clone());
+    assert_eq!(new, SongId(4));
+    history.rename_instrument(&mut project, InstrumentId(1), "Flute");
+    history.delete_song(&mut project, ID);
+    let edited = project.clone();
+    while history.undo(&mut project).is_some() {}
+    assert_eq!(project, original);
+    assert!(!history.is_modified());
+    while history.redo(&mut project).is_some() {}
+    assert_eq!(project, edited);
+}
+
+#[test]
+fn continuous_edits_undo_together() {
+    let mut project = project();
+    let mut history = History::default();
+    let mut rename = |history: &mut History, name: &str| {
+        history.edit_song(&mut project, ID, "Rename", |s| s.name = name.into()).unwrap().1
+    };
+    for name in ["A", "AB", "ABC"] {
+        rename(&mut history, name);
+    }
+    history.seal();
+    rename(&mut history, "D");
+    assert!(!rename(&mut history, "D"), "no change is no edit");
+    history.undo(&mut project);
+    assert_eq!(project.songs[&ID].name, "ABC");
+    history.undo(&mut project);
+    assert_eq!((project.songs[&ID].name.as_str(), history.undo_label()), ("S", None));
+}
+
+#[test]
+fn modified_tracks_the_saved_state() {
+    let mut project = project();
+    let mut history = History::default();
+    let mut rename = |history: &mut History, name: &str| {
+        history.seal();
+        history.edit_song(&mut project, ID, "Rename", |s| s.name = name.into());
+    };
+    rename(&mut history, "A");
+    history.mark_saved();
+    assert!(!history.is_modified());
+    rename(&mut history, "B");
+    assert!(history.is_modified());
+    history.undo(&mut project);
+    assert!(!history.is_modified(), "undoing back to the saved state");
+    history.undo(&mut project);
+    assert!(history.is_modified());
+}
+
+#[test]
 fn console_limits_are_reported() {
     let mut project = project();
     assert!(project.console_limits(&project.songs[&ID]).is_empty(), "touching notes don't overlap");
