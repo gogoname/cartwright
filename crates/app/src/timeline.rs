@@ -7,6 +7,9 @@ const CLOSEST_BEATS: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeline {
+    /// Where the scroll bar was drawn.
+    #[cfg(test)]
+    pub bar: Option<Rect>,
     /// 1.0 fits the whole song.
     pub zoom: f64,
     /// Tick at the left edge.
@@ -20,7 +23,16 @@ pub struct Timeline {
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { zoom: 1.0, start: 0.0, end: 1.0, beat: 24.0, last_position: 0, following: true }
+        Self {
+            #[cfg(test)]
+            bar: None,
+            zoom: 1.0,
+            start: 0.0,
+            end: 1.0,
+            beat: 24.0,
+            last_position: 0,
+            following: true,
+        }
     }
 }
 

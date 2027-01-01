@@ -15,6 +15,7 @@ pub const HEADER_WIDTH: f32 = 230.0;
 const ROW_HEIGHT: f32 = 52.0;
 const CONTROLS_HEIGHT: f32 = 24.0;
 const RULER_HEIGHT: f32 = 22.0;
+const SCROLL_BAR_HEIGHT: f32 = 18.0;
 
 impl App {
     pub fn show_song(&mut self, ui: &mut Ui) {
@@ -66,6 +67,12 @@ impl App {
         if !self.editor.dragging() {
             self.timeline.follow(position);
         }
+        egui::Panel::bottom("scroll bar")
+            .resizable(false)
+            .exact_size(SCROLL_BAR_HEIGHT)
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| show_scroll_bar(ui, &mut self.timeline));
         if self.editor.open {
             egui::Panel::bottom("piano roll")
                 .resizable(true)
@@ -356,10 +363,32 @@ fn show_zoom_controls(ui: &mut Ui, timeline: &mut Timeline, row: Rect) {
         let hint = "Ctrl+scroll to zoom in. Click a track's name to edit its notes.";
         let color = ui.visuals().weak_text_color();
         ui.painter().text(lane.left_center(), Align2::LEFT_CENTER, hint, FontId::proportional(11.5), color);
-        return;
     }
+}
+
+/// For the tracks and the piano roll alike. Always there, and full when the whole song
+/// is on screen.
+fn show_scroll_bar(ui: &mut Ui, timeline: &mut Timeline) {
+    let area = ui.available_rect_before_wrap();
+    let lane = lane_of(area);
+    // The ordinary wheel has nothing else to do here.
+    let wheel = ui.input(|i| i.smooth_scroll_delta().y);
+    if wheel != 0.0 && ui.rect_contains_pointer(area) {
+        timeline.pan(f64::from(-wheel / lane.width()));
+        ui.ctx().request_repaint();
+    }
+    zoom_and_scroll(ui, timeline, lane);
     let track = Rect::from_center_size(lane.center(), vec2(lane.width(), 12.0));
+    #[cfg(test)]
+    {
+        timeline.bar = Some(track);
+    }
     let response = ui.interact(track, ui.scope_id().with("scroll bar"), Sense::click_and_drag());
+    let response = if timeline.zoom <= 1.0 {
+        response.on_hover_text("The whole song is on screen. Zoom in to scroll.")
+    } else {
+        response
+    };
     if let Some(pointer) = response.interact_pointer_pos() {
         let handle = timeline.handle(track);
         if response.dragged() && !response.drag_started() {
@@ -379,20 +408,24 @@ fn show_zoom_controls(ui: &mut Ui, timeline: &mut Timeline, row: Rect) {
     ui.painter().rect_filled(handle, 5.0, fill);
 }
 
-/// Ctrl+scroll or pinch to zoom at the pointer, Shift+scroll to move.
+/// Ctrl+scroll or pinch to zoom at the pointer. To move: a sideways wheel, a swipe or
+/// Shift+scroll, also over the names beside the lanes.
 pub fn zoom_and_scroll(ui: &Ui, timeline: &mut Timeline, lanes: Rect) {
-    if !ui.rect_contains_pointer(lanes) {
+    if !ui.rect_contains_pointer(lanes.with_min_x(lanes.left() - HEADER_WIDTH)) {
         return;
     }
     let (zoom, scroll, pointer) =
         ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta().x, i.pointer.hover_pos()));
     if let Some(pointer) = pointer
         && zoom != 1.0
+        && pointer.x >= lanes.left()
     {
         timeline.zoom_by(zoom.into(), f64::from((pointer.x - lanes.left()) / lanes.width()));
     }
     if scroll != 0.0 {
         timeline.pan(f64::from(-scroll / lanes.width()));
+        // The scroll bar is already drawn by now.
+        ui.ctx().request_repaint();
     }
 }
 

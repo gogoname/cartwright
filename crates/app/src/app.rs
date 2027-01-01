@@ -1449,6 +1449,46 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_sideways() {
+        let mut window = Window::new();
+        window.click("Track 2");
+        let bar = window.app.timeline.bar.expect("the bar shows even when all fits");
+        assert!(bar.top() > window.app.editor.place.unwrap().lane.bottom() && bar.bottom() < 800.0);
+        let wheel = |window: &mut Window, at: Pos2, delta| {
+            window.frame(vec![Event::PointerMoved(at)]);
+            window.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }]);
+            (0..30).for_each(|_| window.frame(Vec::new()));
+            window.app.timeline.visible().0
+        };
+        window.click("+");
+        window.click("+");
+        window.app.timeline.scroll_to(bar, bar.left());
+        // Tilting the wheel, over the notes, the key names and the tracks.
+        let notes = window.at(20, 60);
+        let places = [notes, Pos2::new(bar.left() - 20.0, notes.y), Pos2::new(900.0, 190.0)];
+        let mut last = 0;
+        for at in places {
+            let now = wheel(&mut window, at, vec2(-1.0, 0.0));
+            assert!(now > last, "{now} at {at}");
+            last = now;
+        }
+        assert_eq!(wheel(&mut window, notes, vec2(50.0, 0.0)), 0);
+        // The ordinary wheel does it over the bar.
+        assert!(wheel(&mut window, bar.center(), vec2(0.0, -1.0)) > 0);
+        // Dragging the handle.
+        window.app.timeline.scroll_to(bar, bar.left());
+        let from = bar.left_center() + vec2(20.0, 0.0);
+        window.drag(from, from + vec2(2000.0, 0.0), Modifiers::NONE);
+        assert_eq!(window.app.timeline.visible().1, 192, "stops at the end");
+    }
+
+    #[test]
     fn copying_velocity_and_deleting() {
         let mut window = Window::new();
         window.click("Track 1");
