@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use cartwright_core::project::EXTENSION;
-use cartwright_core::{Category, InstrumentId, Song, SongId, Touched};
+use cartwright_core::{Category, InstrumentId, Selection, Song, SongId, Touched};
 use cartwright_engine::{Mode, Player};
 use cartwright_exchange::midi;
 use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui, ViewportCommand};
@@ -12,6 +12,7 @@ use crate::browser::{Browser, Item, Rename};
 use crate::document::{Document, Loading};
 use crate::export::{Answer, Choice, Exporting, Finished, Settings};
 use crate::instrument_view::Playing;
+use crate::piano_roll::Editor;
 use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,6 +36,7 @@ pub enum Action {
     PlaySong(SongId),
     SelectInstrument(InstrumentId),
     ToggleFavourite(SongId),
+    EditTrack(usize),
     NameInstrument(InstrumentId, String),
     Undo,
     Redo,
@@ -48,17 +50,23 @@ pub enum Action {
     Quit,
 }
 
-/// A change to a song requested while drawing.
+type SongEdit = Box<dyn FnOnce(&mut Song) -> Option<Selection>>;
+
+/// A change to a song requested while drawing. It may say which notes to select.
 pub struct PendingEdit {
     song: SongId,
     label: &'static str,
     /// Undone together with the edits of the same kind around it.
     join: bool,
-    edit: Box<dyn FnOnce(&mut Song)>,
+    edit: SongEdit,
 }
 
 impl PendingEdit {
-    pub fn new(song: SongId, label: &'static str, edit: impl FnOnce(&mut Song) + 'static) -> Self {
+    pub fn new(
+        song: SongId,
+        label: &'static str,
+        edit: impl FnOnce(&mut Song) -> Option<Selection> + 'static,
+    ) -> Self {
         Self { song, label, join: false, edit: Box::new(edit) }
     }
 
@@ -83,6 +91,7 @@ pub struct App {
     pub player: Option<Player>,
     pub actions: Vec<Action>,
     pub edits: Vec<PendingEdit>,
+    pub editor: Editor,
     pub browser: Browser,
     pub tab: Tab,
     pub song: Option<SongId>,
@@ -136,6 +145,7 @@ impl App {
             player: None,
             actions: Vec::new(),
             edits: Vec::new(),
+            editor: Editor::default(),
             browser: Browser::default(),
             tab: Tab::Songs,
             song: None,
@@ -218,7 +228,10 @@ impl App {
         if !join {
             document.history.seal();
         }
-        let Some(((), changed)) = result else { return };
+        let Some((selection, changed)) = result else { return };
+        if let Some(selection) = selection {
+            self.editor.selection = selection;
+        }
         if changed && self.song == Some(id) {
             self.song_changed(before);
         }
@@ -238,6 +251,7 @@ impl App {
             // Mutes go by track number, which may now mean other tracks.
             (self.muted, self.soloed) = (0, 0);
             self.actions.push(Action::UpdateMutes);
+            self.editor.forget();
         }
         let updated = self.player.as_mut().is_none_or(|p| p.update(&document.project, &document.bank, song));
         self.stale = true;
@@ -252,6 +266,7 @@ impl App {
         let Some(document) = &mut self.document else { return };
         let (history, project) = (&mut document.history, &mut document.project);
         let touched = if backwards { history.undo(project) } else { history.redo(project) };
+        self.editor.forget();
         match touched {
             Some(Touched::Song(id)) => {
                 if self.tab != Tab::Songs {
@@ -315,6 +330,23 @@ impl App {
         Ok(())
     }
 
+    /// Opens a track in the piano roll, zoomed in enough to work on.
+    fn apply_track_choice(&mut self, index: usize) {
+        self.release_keys();
+        let position = self.position();
+        let Some((document, id)) = self.document.as_ref().zip(self.song) else { return };
+        let Some(song) = document.project.songs.get(&id) else { return };
+        let was_open = self.editor.open;
+        self.editor.show_track(index);
+        let bar = u32::from(song.ticks_per_quarter.max(1)) * 4;
+        self.timeline.set_song(song.end().max(1), song.ticks_per_quarter);
+        if !was_open && self.timeline.span() > f64::from(bar * 8) {
+            let first = song.tracks.get(index).and_then(|t| t.notes.first()).map_or(0, |n| n.start);
+            let from = if position > 0 { position } else { first };
+            self.timeline.show_range(from / bar * bar, bar * 8);
+        }
+    }
+
     fn load_song(&mut self, tick: u64) {
         let (Some(document), Some(id), Some(player)) = (&self.document, self.song, &mut self.player) else {
             return;
@@ -350,6 +382,8 @@ impl App {
         (self.muted, self.soloed) = (0, 0);
         self.timeline = Timeline::default();
         self.release_keys();
+        self.editor.forget();
+        self.editor.centre();
         self.update_mutes();
         self.load_song(0);
         // A song that can't sound shouldn't leave the player "playing".
@@ -392,6 +426,7 @@ impl App {
         match item {
             Item::Song(id) => self.apply_edit(PendingEdit::new(id, "Rename song", |song| {
                 song.name = name;
+                None
             })),
             Item::Instrument(id) => {
                 if let Some(document) = &mut self.document {
@@ -483,7 +518,9 @@ impl App {
             }
             Action::ToggleFavourite(id) => self.apply_edit(PendingEdit::new(id, "Star song", |song| {
                 song.favourite = !song.favourite;
+                None
             })),
+            Action::EditTrack(index) => self.apply_track_choice(index),
             Action::NameInstrument(id, name) => {
                 if let Some(document) = &mut self.document {
                     document.history.rename_instrument(&mut document.project, id, &name);
@@ -659,6 +696,9 @@ impl App {
                 }
             }
         });
+        if !typing && self.tab == Tab::Songs && self.editor.open {
+            self.editor_shortcuts(ctx);
+        }
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
@@ -882,6 +922,8 @@ mod tests {
         ctx: egui::Context,
         app: App,
         texts: Vec<(String, Rect)>,
+        modifiers: Modifiers,
+        copied: Option<String>,
     }
 
     impl Window {
@@ -900,7 +942,13 @@ mod tests {
             std::fs::write(&path, rom.finish()).unwrap();
             let mut app = App::without_audio();
             app.actions.push(Action::Open(path.clone()));
-            let mut window = Self { ctx: egui::Context::default(), app, texts: Vec::new() };
+            let mut window = Self {
+                ctx: egui::Context::default(),
+                app,
+                texts: Vec::new(),
+                modifiers: Modifiers::NONE,
+                copied: None,
+            };
             while window.app.document.is_none() {
                 window.frame(Vec::new());
                 assert!(window.app.dialog.is_none(), "loading failed");
@@ -911,18 +959,24 @@ mod tests {
             window
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        fn frame(&mut self, mut events: Vec<Event>) {
+            events.insert(0, Event::ModifiersChanged(self.modifiers));
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
                 events,
                 ..Default::default()
             };
-            let Self { ctx, app, texts } = self;
+            let Self { ctx, app, texts, copied, .. } = self;
             let mut output = ctx.run_ui(input, |ui| {
                 app.update(ui.ctx());
                 app.draw(ui);
             });
             output.textures_delta.clear();
+            for command in &output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    *copied = Some(text.clone());
+                }
+            }
             texts.clear();
             for clipped in &output.shapes {
                 if let egui::Shape::Text(text) = &clipped.shape {
@@ -1004,7 +1058,7 @@ mod tests {
         window.app.edits.push(PendingEdit::new(SongId(0), "Add note", |song| {
             let note =
                 cartwright_core::Note { start: 0, length: 90, key: 72, velocity: 100, instrument: None };
-            song.tracks[0].add_notes(vec![note]);
+            Some(song.tracks[0].add_notes(vec![note]))
         }));
         window.settle();
         assert!(window.app.stale, "a note drawn under the playhead must be picked up");
@@ -1132,5 +1186,161 @@ mod tests {
         window.app.actions.push(Action::SelectSong(SongId(1)));
         window.settle();
         assert_eq!(window.app.timeline.zoom, 1.0, "each song starts fitted");
+    }
+
+    impl Window {
+        fn song(&self) -> &Song {
+            &self.app.document.as_ref().unwrap().project.songs[&self.app.song.unwrap()]
+        }
+
+        /// Start and key of every note in the track being edited.
+        fn notes(&self) -> Vec<(u32, u32, u8)> {
+            let track = &self.song().tracks[self.app.editor.track];
+            track.notes.iter().map(|n| (n.start, n.length, n.key)).collect()
+        }
+
+        fn at(&self, tick: u32, key: u8) -> Pos2 {
+            self.app.editor.place.unwrap().at(tick, key)
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+            let button = |pos, pressed| {
+                let button = PointerButton::Primary;
+                Event::PointerButton { pos, button, pressed, modifiers }
+            };
+            self.modifiers = modifiers;
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            for step in 1..=4 {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))]);
+            }
+            self.frame(vec![button(to, false)]);
+            self.modifiers = Modifiers::NONE;
+            self.settle();
+        }
+
+        fn command(&mut self, key: Key) {
+            self.modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+            let modifiers = self.modifiers;
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+            self.modifiers = Modifiers::NONE;
+            self.settle();
+        }
+    }
+
+    #[test]
+    fn editing_notes() {
+        let mut window = Window::new();
+        window.click("Track 2");
+        assert!(window.app.editor.open && window.app.editor.track == 1);
+        let original_other = window.song().tracks[0].notes.clone();
+        let original = window.notes();
+        assert_eq!(original, [(0, 96, 60), (96, 96, 64)]);
+
+        // A click adds a snapped note; dragging sets its length.
+        window.click_at(window.at(27, 67));
+        assert_eq!(window.notes()[1], (24, 6, 67));
+        window.drag(window.at(49, 70), window.at(72, 70), Modifiers::NONE);
+        assert_eq!(window.notes()[2], (48, 24, 70));
+        assert!(window.app.is_modified() && window.shows("1 selected"));
+
+        // A click quicker than one frame still counts.
+        let at = window.at(150, 60);
+        let button = |pressed| {
+            let button = PointerButton::Primary;
+            Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }
+        };
+        window.frame(vec![Event::PointerMoved(at), button(true), button(false)]);
+        window.settle();
+        assert_eq!(window.notes().last(), Some(&(150, 24, 60)));
+        window.command(Key::Z);
+
+        // Move it by its middle, then resize by its edge.
+        window.drag(window.at(55, 70), window.at(67, 68), Modifiers::NONE);
+        assert_eq!(window.notes()[2], (60, 24, 68));
+        let edge = window.at(84, 68) - vec2(2.0, 0.0);
+        window.drag(edge, window.at(96, 68), Modifiers::NONE);
+        assert_eq!(window.notes()[2], (60, 36, 68));
+
+        // Undo steps back through each, and redo returns.
+        window.command(Key::Z);
+        assert_eq!(window.notes()[2], (60, 24, 68));
+        let undone = (0..3).map(|_| window.command(Key::Z)).count();
+        assert_eq!((undone, window.notes()), (3, original.clone()));
+        assert!(!window.app.is_modified());
+        window.command(Key::Y);
+        assert_eq!(window.notes().len(), 3);
+        window.command(Key::Z);
+
+        // Ctrl-drag selects with a box; arrows and Delete act on the selection.
+        window.drag(window.at(2, 72), window.at(190, 55), Modifiers::CTRL | Modifiers::COMMAND);
+        assert_eq!(window.app.editor.selection.len(), 2);
+        window.press(Key::ArrowUp);
+        assert_eq!(window.notes(), [(0, 96, 61), (96, 96, 65)]);
+        window.press(Key::Delete);
+        assert!(window.notes().is_empty());
+        window.command(Key::Z);
+        window.command(Key::Z);
+        assert_eq!(window.notes(), original);
+        assert_eq!(window.song().tracks[0].notes, original_other, "other tracks are untouched");
+    }
+
+    #[test]
+    fn copying_velocity_and_deleting() {
+        let mut window = Window::new();
+        window.click("Track 1");
+        window.click_at(window.at(110, 64));
+        assert_eq!(window.app.editor.selection, Selection::from([1]));
+        window.frame(vec![Event::Copy]);
+        let copied = window.copied.clone().expect("nothing copied");
+        window.frame(vec![Event::Paste(copied)]);
+        window.settle();
+        assert_eq!(window.notes(), [(0, 96, 60), (0, 96, 64), (96, 96, 64)], "pastes at the playhead");
+        window.frame(vec![Event::Paste("some other text".into())]);
+        window.settle();
+        assert_eq!(window.notes().len(), 3);
+
+        // With nothing selected, the lane changes whatever is dragged over.
+        window.press(Key::Escape);
+        let lane = window.app.editor.place.unwrap().lane;
+        let (left, right) = (window.at(0, 60).x + 1.0, window.at(100, 60).x);
+        window.drag(Pos2::new(left, lane.bottom()), Pos2::new(right, lane.bottom()), Modifiers::NONE);
+        let velocities = |w: &Window| w.song().tracks[0].notes.iter().map(|n| n.velocity).collect::<Vec<_>>();
+        assert_eq!(velocities(&window), [1, 1, 1]);
+        window.command(Key::Z);
+        assert_eq!(velocities(&window), [127, 127, 127]);
+
+        // Right-click deletes.
+        let at = window.at(130, 64);
+        window.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let button = PointerButton::Secondary;
+            window.frame(vec![Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+        }
+        window.settle();
+        assert_eq!(window.notes().len(), 2);
+    }
+
+    #[test]
+    fn choosing_instruments_and_tempo() {
+        let mut window = Window::new();
+        window.click("Track 1");
+        // The button in the piano roll, not the label beside the track.
+        let button =
+            window.texts.iter().rfind(|(t, r)| t == "Sampled 000" && r.left() < 520.0 && r.top() > 300.0);
+        let at = button.unwrap_or_else(|| panic!("no instrument button")).1.center();
+        window.click_at(at);
+        assert!(window.shows("Whole track") && window.shows("this song's set"));
+        window.click("Square 001");
+        assert_eq!(window.song().tracks[0].instrument_at(0), Some(InstrumentId(1)));
+        assert_eq!(window.song().tracks[0].programs[0].program, 1);
+        assert!(!window.shows("Whole track"), "closes once chosen");
+
+        let before = window.song().tempo[0].bpm;
+        let tempo = window.texts.iter().find(|(t, _)| t.contains(" BPM")).unwrap().1.center();
+        window.drag(tempo, tempo + vec2(40.0, 0.0), Modifiers::NONE);
+        assert!(window.song().tempo[0].bpm > before + 5.0, "{}", window.song().tempo[0].bpm);
+        window.command(Key::Z);
+        assert_eq!(window.song().tempo[0].bpm, before, "one drag is one undo");
     }
 }

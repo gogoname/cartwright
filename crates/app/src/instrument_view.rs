@@ -32,6 +32,7 @@ impl App {
             .take()
             .into_iter()
             .chain(self.playing.typed.drain(..).map(|(_, k)| k))
+            .chain(self.editor.sounding.take())
             .collect();
         if let Some(player) = &mut self.player {
             keys.into_iter().for_each(|key| player.note_off(key));

@@ -32,7 +32,7 @@ impl Timeline {
     }
 
     /// Ticks visible across the screen.
-    fn span(&self) -> f64 {
+    pub fn span(&self) -> f64 {
         self.end / self.zoom
     }
 
@@ -61,6 +61,13 @@ impl Timeline {
 
     pub fn centre_on(&mut self, tick: f64) {
         self.start = tick - self.span() / 2.0;
+        self.moved();
+    }
+
+    /// Zooms to show `ticks` from `start`.
+    pub fn show_range(&mut self, start: u32, ticks: u32) {
+        self.zoom = (self.end / f64::from(ticks.max(1))).clamp(1.0, self.closest());
+        self.start = start.into();
         self.moved();
     }
 

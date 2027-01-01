@@ -10,7 +10,7 @@ use crate::app::{Action, App, PendingEdit};
 use crate::timeline::Timeline;
 use crate::widgets::{Icon, clock, icon_button, meter, track_color};
 
-const HEADER_WIDTH: f32 = 230.0;
+pub const HEADER_WIDTH: f32 = 230.0;
 const ROW_HEIGHT: f32 = 52.0;
 const CONTROLS_HEIGHT: f32 = 24.0;
 const RULER_HEIGHT: f32 = 22.0;
@@ -33,7 +33,7 @@ impl App {
             let mut name = song.name.clone();
             let edit = TextEdit::singleline(&mut name).font(TextStyle::Heading).desired_width(360.0);
             if ui.add(edit).on_hover_text("Click to rename").changed() {
-                self.edits.push(PendingEdit::new(id, "Rename song", move |song| song.name = name).joined());
+                self.edits.push(edit_song(id, "Rename song", move |song| song.name = name).joined());
             }
             let mut category = song.category;
             egui::ComboBox::from_id_salt("category")
@@ -46,8 +46,7 @@ impl App {
                     ui.selectable_value(&mut category, Category::SoundEffect, "Sound effect");
                 });
             if category != song.category {
-                self.edits
-                    .push(PendingEdit::new(id, "Change category", move |song| song.category = category));
+                self.edits.push(edit_song(id, "Change category", move |song| song.category = category));
             }
         });
         if song.tracks.is_empty() {
@@ -60,7 +59,17 @@ impl App {
         ui.add_space(4.0);
 
         self.timeline.set_song(song.end().max(1), song.ticks_per_quarter);
-        self.timeline.follow(position);
+        if !self.editor.dragging() {
+            self.timeline.follow(position);
+        }
+        if self.editor.open {
+            egui::Panel::bottom("piano roll")
+                .resizable(true)
+                .default_size(390.0)
+                .size_range(240.0..=(ui.available_height() - 110.0).max(241.0))
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.show_piano_roll(ui));
+        }
         self.show_tracks(ui);
     }
 
@@ -116,7 +125,13 @@ impl App {
                                 self.actions.push(Action::UpdateMutes);
                             }
                         }
-                        ui.add(egui::Label::new(RichText::new(&track.name).strong()).truncate());
+                        let edited = self.editor.open && self.editor.track == index;
+                        let name = RichText::new(&track.name).strong();
+                        let button = ui.add(egui::Button::selectable(edited, name).truncate());
+                        if button.clicked() {
+                            self.actions.push(Action::EditTrack(index));
+                        }
+                        button.on_hover_text("Click to edit this track's notes");
                     });
                     ui.add(
                         egui::Label::new(
@@ -138,6 +153,13 @@ impl App {
             }
         });
     }
+}
+
+fn edit_song(id: SongId, label: &'static str, edit: impl FnOnce(&mut Song) + 'static) -> PendingEdit {
+    PendingEdit::new(id, label, move |song| {
+        edit(song);
+        None
+    })
 }
 
 /// A number to drag or type. Reports the new value only once the user is done, since
@@ -190,7 +212,7 @@ fn show_details(
         let style =
             |d: egui::DragValue<'static>| d.range(20.0..=300.0).speed(0.5).max_decimals(1).suffix(" BPM");
         if let Some(bpm) = number(ui, "tempo", only.bpm, 0.051, style) {
-            edits.push(PendingEdit::new(id, "Change tempo", move |song| song.tempo[0].bpm = bpm));
+            edits.push(edit_song(id, "Change tempo", move |song| song.tempo[0].bpm = bpm));
         }
     } else {
         let tempo = song.tempo.iter().map(|t| t.bpm);
@@ -210,9 +232,7 @@ fn show_details(
             .on_hover_text("These tracks have their own loops. Match them first to change the length");
     }
     if let Some(bars) = bars.inner {
-        edits.push(PendingEdit::new(id, "Change length", move |song| {
-            song.set_length((bars * bar).round() as u32)
-        }));
+        edits.push(edit_song(id, "Change length", move |song| song.set_length((bars * bar).round() as u32)));
     }
 
     ui.add_space(6.0);
@@ -221,7 +241,7 @@ fn show_details(
             let mut loops = range.is_some();
             if ui.checkbox(&mut loops, "Loop").changed() {
                 let start = loops.then_some(0);
-                edits.push(PendingEdit::new(id, "Change loop", move |song| song.set_loop(start)));
+                edits.push(edit_song(id, "Change loop", move |song| song.set_loop(start)));
             }
             if let Some(range) = range {
                 ui.weak("from bar");
@@ -230,7 +250,7 @@ fn show_details(
                     move |d: egui::DragValue<'static>| d.range(1.0..=last).speed(0.05).max_decimals(2);
                 if let Some(from) = number(ui, "loop", f64::from(range.start) / bar + 1.0, 0.0051, style) {
                     let start = ((from - 1.0) * bar).round() as u32;
-                    edits.push(PendingEdit::new(id, "Change loop", move |song| song.set_loop(Some(start))));
+                    edits.push(edit_song(id, "Change loop", move |song| song.set_loop(Some(start))));
                 }
             }
         }
@@ -240,7 +260,7 @@ fn show_details(
             let hint = "Make every track loop over the same part as the longest one";
             if ui.small_button("Match").on_hover_text(hint).clicked() {
                 let start = longest.map(|range| range.start);
-                edits.push(PendingEdit::new(id, "Change loop", move |song| song.set_loop(start)));
+                edits.push(edit_song(id, "Change loop", move |song| song.set_loop(start)));
             }
         }
     }
@@ -250,7 +270,7 @@ fn show_details(
     ui.weak("Reverb");
     let reverb = song.reverb.unwrap_or(project.driver.default_reverb);
     if let Some(reverb) = number(ui, "reverb", reverb.into(), 0.5, style) {
-        edits.push(PendingEdit::new(id, "Change reverb", move |song| song.reverb = Some(reverb as u8)));
+        edits.push(edit_song(id, "Change reverb", move |song| song.reverb = Some(reverb as u8)));
     }
 
     if !limits.is_empty() {
@@ -304,7 +324,7 @@ fn show_zoom_controls(ui: &mut Ui, timeline: &mut Timeline, row: Rect) {
 
     let lane = lane_of(row);
     if timeline.zoom <= 1.0 {
-        let hint = "Ctrl+scroll to zoom in.";
+        let hint = "Ctrl+scroll to zoom in. Click a track's name to edit its notes.";
         let color = ui.visuals().weak_text_color();
         ui.painter().text(lane.left_center(), Align2::LEFT_CENTER, hint, FontId::proportional(11.5), color);
         return;
@@ -331,7 +351,7 @@ fn show_zoom_controls(ui: &mut Ui, timeline: &mut Timeline, row: Rect) {
 }
 
 /// Ctrl+scroll or pinch to zoom at the pointer, Shift+scroll to move.
-fn zoom_and_scroll(ui: &Ui, timeline: &mut Timeline, lanes: Rect) {
+pub fn zoom_and_scroll(ui: &Ui, timeline: &mut Timeline, lanes: Rect) {
     if !ui.rect_contains_pointer(lanes) {
         return;
     }
@@ -348,7 +368,7 @@ fn zoom_and_scroll(ui: &Ui, timeline: &mut Timeline, lanes: Rect) {
 }
 
 /// Click or drag to choose a position; reported on release.
-fn seek_response(ui: &Ui, lane: Rect, salt: impl egui::AsIdSalt, timeline: &Timeline) -> Option<u32> {
+pub fn seek_response(ui: &Ui, lane: Rect, salt: impl egui::AsIdSalt, timeline: &Timeline) -> Option<u32> {
     let response = ui.interact(lane, ui.scope_id().with(salt), Sense::click_and_drag());
     let pointer = response.hover_pos().or(response.interact_pointer_pos())?;
     let x = pointer.x.clamp(lane.left(), lane.right());
@@ -359,12 +379,12 @@ fn seek_response(ui: &Ui, lane: Rect, salt: impl egui::AsIdSalt, timeline: &Time
 }
 
 /// Ticks of every `step` on screen.
-fn marks(timeline: &Timeline, step: u32, end: u32) -> impl Iterator<Item = u32> {
+pub fn marks(timeline: &Timeline, step: u32, end: u32) -> impl Iterator<Item = u32> {
     let (first, last) = timeline.visible();
     (first / step..=last / step).map(move |i| i * step).filter(move |tick| *tick < end)
 }
 
-fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
+pub fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
     let painter = ui.painter_at(lane);
     let color = ui.visuals().weak_text_color();
     let beat = u32::from(song.ticks_per_quarter.max(1));
@@ -397,7 +417,7 @@ fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
 }
 
 /// Bar lines, and beat lines once there's room for them.
-fn draw_grid(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
+pub fn draw_grid(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
     let painter = ui.painter_at(lane);
     let beat = u32::from(song.ticks_per_quarter.max(1));
     let color = ui.visuals().weak_text_color();
