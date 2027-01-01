@@ -1322,6 +1322,27 @@ mod tests {
     }
 
     #[test]
+    fn drawing_automation() {
+        let mut window = Window::new();
+        window.click("Track 1");
+        window.app.editor.lane = crate::piano_roll::Lane::Param(cartwright_core::Param::Pan);
+        window.settle();
+        let lane = window.app.editor.place.unwrap().lane;
+        let (left, right) = (window.at(48, 60).x + 1.0, window.at(72, 60).x + 1.0);
+        window.drag(Pos2::new(left, lane.top()), Pos2::new(right, lane.top()), Modifiers::NONE);
+        let track = &window.song().tracks[0];
+        let pan = |tick| track.value_at(cartwright_core::Param::Pan, tick).unwrap_or(0);
+        assert_eq!([0, 47, 48, 77, 78].map(pan), [0, 0, 63, 63, 0], "only the drawn part changes");
+
+        window.app.editor.lane = crate::piano_roll::Lane::Tempo;
+        window.settle();
+        window.drag(Pos2::new(left, lane.bottom()), Pos2::new(right, lane.bottom()), Modifiers::NONE);
+        let song = window.song();
+        assert_eq!(song.tempo_at(60), 20.0);
+        assert_eq!(song.tempo_at(0), song.tempo_at(100));
+    }
+
+    #[test]
     fn choosing_instruments_and_tempo() {
         let mut window = Window::new();
         window.click("Track 1");

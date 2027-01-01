@@ -217,7 +217,8 @@ fn show_details(
     } else {
         let tempo = song.tempo.iter().map(|t| t.bpm);
         let (slowest, fastest) = (tempo.clone().fold(f64::MAX, f64::min), tempo.fold(0.0, f64::max));
-        ui.label(format!("{slowest:.0} to {fastest:.0} BPM")).on_hover_text("This song changes tempo");
+        ui.label(format!("{slowest:.0} to {fastest:.0} BPM"))
+            .on_hover_text("This song changes tempo. Edit it in the piano roll's Tempo lane");
     }
 
     ui.add_space(6.0);

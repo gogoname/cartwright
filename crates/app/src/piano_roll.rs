@@ -1,13 +1,13 @@
-//! The note editor for one track, with a lane below for velocity.
+//! The note editor for one track, with a lane below for velocity, tempo and settings.
 
 use std::collections::BTreeMap;
 
 use cartwright_core::{
-    InstrumentId, Note, Project, Selection, Song, SongId, Track, notes_from_text, notes_to_text,
+    InstrumentId, Note, Param, Project, Selection, Song, SongId, Track, notes_from_text, notes_to_text,
 };
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, Popup, PopupCloseBehavior, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::app::{App, PendingEdit};
@@ -18,11 +18,44 @@ use crate::widgets::{is_black, key_name, track_color};
 const KEYS_WIDTH: f32 = 46.0;
 const RULER_HEIGHT: f32 = 20.0;
 const LANE_HEIGHT: f32 = 84.0;
+const SLOWEST: f64 = 20.0;
+const FASTEST: f64 = 300.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Draw,
     Select,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lane {
+    Velocity,
+    Tempo,
+    Param(Param),
+}
+
+impl Lane {
+    fn name(self) -> &'static str {
+        match self {
+            Lane::Velocity => "Velocity",
+            Lane::Tempo => "Tempo",
+            Lane::Param(param) => match param {
+                Param::Volume => "Volume",
+                Param::Pan => "Pan",
+                Param::PitchBend => "Pitch bend",
+                Param::BendRange => "Bend range",
+                Param::Tune => "Fine tune",
+                Param::KeyShift => "Transpose",
+                Param::LfoSpeed => "Vibrato speed",
+                Param::LfoDelay => "Vibrato delay",
+                Param::ModDepth => "Vibrato depth",
+                Param::ModType => "Vibrato type",
+                Param::EchoVolume => "Echo volume",
+                Param::EchoLength => "Echo length",
+                Param::Priority => "Priority",
+            },
+        }
+    }
 }
 
 /// Name, then size as a fraction of a quarter note.
@@ -62,6 +95,10 @@ enum Drag {
         last: (f32, i32),
         values: BTreeMap<usize, u8>,
     },
+    Values {
+        last: (u32, i32),
+        stroke: BTreeMap<u32, i32>,
+    },
     Keys,
 }
 
@@ -76,7 +113,7 @@ impl Drag {
                 track.set_velocities(values);
                 None
             }
-            Drag::Box { .. } | Drag::Keys => None,
+            Drag::Box { .. } | Drag::Values { .. } | Drag::Keys => None,
         }
     }
 
@@ -97,6 +134,7 @@ pub struct Editor {
     pub selection: Selection,
     pub tool: Tool,
     pub snap: usize,
+    pub lane: Lane,
     show_others: bool,
     key_height: f32,
     /// Key at the top edge; whole numbers fall between keys.
@@ -124,6 +162,7 @@ impl Default for Editor {
             selection: Selection::new(),
             tool: Tool::Draw,
             snap: 5,
+            lane: Lane::Velocity,
             show_others: true,
             key_height: 11.0,
             top: 84.0,
@@ -372,11 +411,23 @@ impl App {
             } else if keys_response.contains_pointer() {
                 editor.drag = Some(Drag::Keys);
             } else if lane_response.contains_pointer() {
-                let last = (at.x, value_at(lane, at.y));
-                editor.drag = Some(Drag::Velocity { last, values: BTreeMap::new() });
+                editor.drag = Some(match editor.lane {
+                    Lane::Velocity => {
+                        Drag::Velocity { last: (at.x, value_at(lane, at.y, 1, 127)), values: BTreeMap::new() }
+                    }
+                    _ => {
+                        let (low, high, _) = lane_range(&document.project, editor.lane);
+                        Drag::Values {
+                            last: (tick, value_at(lane, at.y, low, high)),
+                            stroke: BTreeMap::new(),
+                        }
+                    }
+                });
             }
         }
 
+        // Curves need a finer grid than notes usually do.
+        let fine = snap.min((u32::from(song.ticks_per_quarter) / 4).max(1));
         if let Some(at) = pointer.filter(|_| down) {
             let tick = timeline.tick(rect, at.x);
             match &mut editor.drag {
@@ -420,7 +471,7 @@ impl App {
                     }
                 }
                 Some(Drag::Velocity { last, values }) => {
-                    let value = value_at(lane, at.y);
+                    let value = value_at(lane, at.y, 1, 127);
                     let (left, right) = (last.0.min(at.x) - 4.0, last.0.max(at.x) + 4.0);
                     for (i, note) in track.notes.iter().enumerate() {
                         let wanted = editor.selection.is_empty() || editor.selection.contains(&i);
@@ -429,6 +480,12 @@ impl App {
                         }
                     }
                     *last = (at.x, value);
+                }
+                Some(Drag::Values { last, stroke }) => {
+                    let (low, high, _) = lane_range(&document.project, editor.lane);
+                    let now = (tick, value_at(lane, at.y, low, high));
+                    draw_stroke(stroke, *last, now, fine);
+                    *last = now;
                 }
                 _ => {}
             }
@@ -449,6 +506,10 @@ impl App {
             match drag {
                 Drag::Move { ticks: 0, keys: 0, index, .. } => editor.selection = Selection::from([index]),
                 Drag::Resize { ticks: 0, .. } | Drag::Box { .. } | Drag::Keys => {}
+                Drag::Values { stroke, .. } => {
+                    let (_, _, default) = lane_range(&document.project, editor.lane);
+                    self.edits.push(finish_stroke(id, index, editor.lane, song, stroke, fine, default));
+                }
                 drag => {
                     match &drag {
                         Drag::Create(note) => editor.length = Some(note.length),
@@ -463,17 +524,18 @@ impl App {
                 }
             }
         }
-        if editor.drag.is_none()
-            && erase
-            && let Some((note, _)) = hit
-        {
-            editor.selection.clear();
-            let edit = edit_track(id, index, "Delete notes", move |track| {
-                track.remove_notes(&Selection::from([note]));
-                Some(Selection::new())
-            });
-            // Sweeping over several notes is one step to undo.
-            self.edits.push(edit.joined());
+        if editor.drag.is_none() && erase {
+            if let Some((note, _)) = hit {
+                editor.selection.clear();
+                let edit = edit_track(id, index, "Delete notes", move |track| {
+                    track.remove_notes(&Selection::from([note]));
+                    Some(Selection::new())
+                });
+                // Sweeping over several notes is one step to undo.
+                self.edits.push(edit.joined());
+            } else if let Some(at) = pointer.filter(|_| lane_response.contains_pointer()) {
+                self.edits.extend(erase_point(id, index, editor.lane, song, &timeline, lane, at.x));
+            }
         }
 
         // ----- Sound -----
@@ -597,8 +659,12 @@ impl App {
             );
         }
 
+        let stroke = match &editor.drag {
+            Some(Drag::Values { stroke, .. }) => Some(stroke),
+            _ => None,
+        };
         let hovered = pointer.filter(|_| lane_response.contains_pointer());
-        draw_lane(ui, song, shown, &timeline, lane, color, hovered);
+        draw_lane(ui, &document.project, song, shown, editor.lane, &timeline, lane, stroke, color, hovered);
         ui.painter_at(lane).vline(timeline.x(rect, position), lane.y_range(), playhead);
         if let Some(tick) = seek_response(ui, ruler, "roll ruler", &timeline) {
             self.actions.push(crate::app::Action::Seek(tick));
@@ -699,11 +765,27 @@ impl App {
         });
     }
 
-    fn show_lane_tools(&self, ui: &mut Ui) {
-        ui.label("Velocity");
-        let everything = self.editor.selection.is_empty();
-        let hint = if everything { "Drag across the bars" } else { "Changes selected notes" };
-        ui.label(RichText::new(hint).weak().size(11.5));
+    fn show_lane_tools(&mut self, ui: &mut Ui) {
+        let Some(document) = &self.document else { return };
+        let editor = &mut self.editor;
+        egui::ComboBox::from_id_salt("lane")
+            .width(ui.available_width() - 4.0)
+            .selected_text(editor.lane.name())
+            .show_ui(ui, |ui| {
+                let params = document.project.driver.params.iter().map(|p| Lane::Param(p.param));
+                for lane in [Lane::Velocity, Lane::Tempo].into_iter().chain(params) {
+                    ui.selectable_value(&mut editor.lane, lane, lane.name());
+                }
+            });
+        ui.label(
+            RichText::new(match editor.lane {
+                Lane::Velocity if editor.selection.is_empty() => "Drag across the bars",
+                Lane::Velocity => "Changes selected notes",
+                _ => "Drag to draw, right-click to remove points",
+            })
+            .weak()
+            .size(11.5),
+        );
     }
 
     /// Keys that act on notes. Call only while the piano roll has the user's attention.
@@ -902,26 +984,120 @@ fn show_instrument_choice(
     chosen
 }
 
-// ----- Velocity lane -----
+// ----- Value lanes -----
 
-fn value_at(lane: Rect, y: f32) -> i32 {
+/// Lowest, highest and default value.
+fn lane_range(project: &Project, lane: Lane) -> (i32, i32, i32) {
+    match lane {
+        Lane::Velocity => (1, 127, 100),
+        Lane::Tempo => (SLOWEST as i32, FASTEST as i32, 120),
+        Lane::Param(param) => project.driver.param(param).map_or((0, 127, 0), |s| (s.min, s.max, s.default)),
+    }
+}
+
+fn value_at(lane: Rect, y: f32, low: i32, high: i32) -> i32 {
     let inner = lane.shrink2(vec2(0.0, 4.0));
     let fraction = ((inner.bottom() - y) / inner.height()).clamp(0.0, 1.0);
-    1 + (fraction * 126.0).round() as i32
+    low + (fraction * (high - low) as f32).round() as i32
 }
 
-fn y_of(lane: Rect, velocity: u8) -> f32 {
+fn y_of(lane: Rect, value: f64, low: i32, high: i32) -> f32 {
     let inner = lane.shrink2(vec2(0.0, 4.0));
-    let fraction = (f32::from(velocity) - 1.0) / 126.0;
-    inner.bottom() - fraction * inner.height()
+    let fraction = ((value - f64::from(low)) / f64::from((high - low).max(1))).clamp(0.0, 1.0);
+    inner.bottom() - fraction as f32 * inner.height()
 }
 
-fn draw_lane(
-    ui: &Ui,
+/// Fills every grid step between two pointer positions, so fast strokes have no gaps.
+fn draw_stroke(stroke: &mut BTreeMap<u32, i32>, from: (u32, i32), to: (u32, i32), grid: u32) {
+    let (left, right) = if from.0 <= to.0 { (from, to) } else { (to, from) };
+    for step in left.0 / grid..=right.0 / grid {
+        let tick = step * grid;
+        let along = f64::from(tick.clamp(left.0, right.0) - left.0) / f64::from((right.0 - left.0).max(1));
+        stroke.insert(tick, (f64::from(left.1) + f64::from(right.1 - left.1) * along).round() as i32);
+    }
+    stroke.insert(to.0 / grid * grid, to.1);
+}
+
+/// Values after a stroke go back to what they were before it.
+fn finish_stroke(
+    id: SongId,
+    index: usize,
+    lane: Lane,
     song: &Song,
-    (track, selection): (&Track, &Selection),
+    mut stroke: BTreeMap<u32, i32>,
+    grid: u32,
+    default: i32,
+) -> PendingEdit {
+    let after = stroke.keys().next_back().map_or(0, |last| last + grid);
+    let inside = after < song.end();
+    match lane {
+        Lane::Param(param) => {
+            let before = song.tracks[index].value_at(param, after).unwrap_or(default);
+            edit_track(id, index, "Draw values", move |track| {
+                if inside {
+                    stroke.insert(after, before);
+                }
+                track.write_points(param, &stroke);
+                None
+            })
+        }
+        _ => {
+            let before = song.tempo_at(after);
+            let mut stroke: BTreeMap<u32, f64> =
+                stroke.into_iter().map(|(tick, value)| (tick, value.into())).collect();
+            if inside {
+                stroke.insert(after, before);
+            }
+            PendingEdit::new(id, "Draw tempo", move |song| {
+                song.write_tempo(&stroke);
+                None
+            })
+        }
+    }
+}
+
+fn erase_point(
+    id: SongId,
+    index: usize,
+    lane: Lane,
+    song: &Song,
     timeline: &Timeline,
     rect: Rect,
+    x: f32,
+) -> Option<PendingEdit> {
+    let near = |tick: &u32| (timeline.x(rect, *tick) - x).abs() < 6.0;
+    match lane {
+        Lane::Velocity => None,
+        Lane::Tempo => {
+            // The first point is the song's starting tempo and has to stay.
+            let tick = song.tempo.iter().skip(1).map(|t| t.tick).find(near)?;
+            let edit = PendingEdit::new(id, "Remove points", move |song| {
+                song.tempo.retain(|t| t.tick != tick);
+                None
+            });
+            Some(edit.joined())
+        }
+        Lane::Param(param) => {
+            let tick = song.tracks[index].automation.get(&param)?.iter().map(|p| p.tick).find(near)?;
+            let edit = edit_track(id, index, "Remove points", move |track| {
+                track.remove_point(param, tick);
+                None
+            });
+            Some(edit.joined())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lane(
+    ui: &Ui,
+    project: &Project,
+    song: &Song,
+    (track, selection): (&Track, &Selection),
+    lane: Lane,
+    timeline: &Timeline,
+    rect: Rect,
+    stroke: Option<&BTreeMap<u32, i32>>,
     color: Color32,
     hovered: Option<Pos2>,
 ) {
@@ -929,16 +1105,55 @@ fn draw_lane(
     let visuals = ui.visuals();
     painter.rect_filled(rect, 3.0, visuals.extreme_bg_color);
     draw_grid(ui, song, rect, timeline, song.end());
+    let (low, high, default) = lane_range(project, lane);
     let (first, last) = timeline.visible();
-    for (i, note) in track.notes.iter().enumerate().filter(|(_, n)| (first..=last).contains(&n.start)) {
-        let faded = !selection.is_empty() && !selection.contains(&i);
-        let color = if faded { color.gamma_multiply(0.4) } else { color };
-        let (x, top) = (timeline.x(rect, note.start) + 1.0, y_of(rect, note.velocity));
-        painter.vline(x, top..=rect.bottom(), Stroke::new(2.0, color));
-        painter.circle_filled(pos2(x, top), 3.0, color);
+    let y = |value: f64| y_of(rect, value, low, high);
+    if low < 0 && high > 0 {
+        let middle = Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.4));
+        painter.hline(rect.x_range(), y(0.0), middle);
+    }
+    match lane {
+        Lane::Velocity => {
+            for (i, note) in track.notes.iter().enumerate().filter(|(_, n)| (first..=last).contains(&n.start))
+            {
+                let faded = !selection.is_empty() && !selection.contains(&i);
+                let color = if faded { color.gamma_multiply(0.4) } else { color };
+                let (x, top) = (timeline.x(rect, note.start) + 1.0, y(note.velocity.into()));
+                painter.vline(x, top..=rect.bottom(), Stroke::new(2.0, color));
+                painter.circle_filled(pos2(x, top), 3.0, color);
+            }
+        }
+        _ => {
+            let points: Vec<(u32, f64)> = match lane {
+                Lane::Param(param) => {
+                    let points = track.automation.get(&param).map_or(&[][..], |lane| lane);
+                    points.iter().map(|p| (p.tick, p.value.into())).collect()
+                }
+                _ => song.tempo.iter().map(|t| (t.tick, t.bpm)).collect(),
+            };
+            let mut line = Vec::new();
+            let mut value = points.first().filter(|p| p.0 == 0).map_or(default.into(), |p| p.1);
+            line.push(pos2(timeline.x(rect, 0).max(rect.left() - 5.0), y(value)));
+            for (tick, next) in &points {
+                let x = timeline.x(rect, *tick).clamp(rect.left() - 5.0, rect.right() + 5.0);
+                line.push(pos2(x, y(value)));
+                line.push(pos2(x, y(*next)));
+                if (first..=last).contains(tick) {
+                    painter.circle_filled(pos2(x, y(*next)), 2.5, color);
+                }
+                value = *next;
+            }
+            line.push(pos2(rect.right() + 5.0, y(value)));
+            painter.add(Shape::line(line, Stroke::new(1.5, color)));
+            if let Some(stroke) = stroke {
+                let bright = Stroke::new(2.0, visuals.strong_text_color());
+                let line = stroke.iter().map(|(t, v)| pos2(timeline.x(rect, *t), y(f64::from(*v)))).collect();
+                painter.add(Shape::line(line, bright));
+            }
+        }
     }
     if let Some(at) = hovered {
-        let text = value_at(rect, at.y).to_string();
+        let text = value_at(rect, at.y, low, high).to_string();
         let left = at.x > rect.right() - 50.0;
         let (offset, align) = if left { (-10.0, Align2::RIGHT_BOTTOM) } else { (10.0, Align2::LEFT_BOTTOM) };
         let at = pos2(at.x + offset, at.y.max(rect.top() + 16.0));
@@ -996,6 +1211,16 @@ fn draw_keys(ui: &Ui, grid: &Grid, rect: Rect, sounding: Option<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strokes_have_no_gaps_and_end_at_the_pointer() {
+        let mut stroke = BTreeMap::new();
+        draw_stroke(&mut stroke, (10, 0), (31, 21), 6);
+        assert_eq!(stroke.keys().copied().collect::<Vec<_>>(), [6, 12, 18, 24, 30]);
+        assert_eq!((stroke[&6], stroke[&18], stroke[&30]), (0, 8, 21));
+        draw_stroke(&mut stroke, (31, 21), (12, 5), 6);
+        assert_eq!(stroke[&12], 5, "drawing back over it replaces it");
+    }
 
     #[test]
     fn snapping() {
