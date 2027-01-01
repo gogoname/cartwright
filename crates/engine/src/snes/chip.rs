@@ -191,7 +191,9 @@ impl<Note> Voice<Note> {
     }
 
     fn step_position(&mut self, sample: &Pcm, pitch: i32) {
-        self.fraction += pitch;
+        // The chip reads four samples at a time, and can't get past the next four.
+        let place = (self.index & 3) as i32 * 0x1000 + self.fraction;
+        self.fraction += pitch.min(0x7FFF - place);
         self.index += (self.fraction >> 12) as u32;
         self.fraction &= 0xFFF;
         let length = sample.data.len() as u32;
@@ -333,7 +335,7 @@ impl<Note: Copy + Default> Chip<Note> {
             if let Some(index) = voice.sample {
                 let mut pitch = voice.pitch;
                 if let Some(before) = track.checked_sub(1).filter(|_| self.bent >> track & 1 != 0) {
-                    pitch = (pitch + (((heard[before] >> 5) * pitch) >> 10)).clamp(0, 0x3FFF);
+                    pitch += ((heard[before] >> 5) * pitch) >> 10;
                 }
                 voice.step_position(&self.bank.samples[index as usize], pitch);
             }
