@@ -4,6 +4,7 @@
 mod app;
 mod browser;
 mod document;
+mod export;
 mod instrument_view;
 mod song_view;
 mod timeline;

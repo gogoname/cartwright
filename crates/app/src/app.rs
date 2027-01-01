@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::{Context as _, Result};
 use cartwright_core::project::EXTENSION;
 use cartwright_core::{Category, InstrumentId, Song, SongId, Touched};
 use cartwright_engine::{Mode, Player};
+use cartwright_exchange::midi;
 use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui, ViewportCommand};
 
 use crate::browser::{Browser, Item, Rename};
 use crate::document::{Document, Loading};
+use crate::export::{Answer, Choice, Exporting, Finished, Settings};
 use crate::instrument_view::Playing;
 use crate::timeline::Timeline;
 
@@ -24,6 +27,9 @@ pub enum Action {
     Open(PathBuf),
     Save,
     SaveAs,
+    ExportDialog(Option<Choice>),
+    ImportDialog,
+    ImportMidi(PathBuf),
     Tab(Tab),
     SelectSong(SongId),
     PlaySong(SongId),
@@ -66,6 +72,10 @@ enum Dialog {
     Warnings,
     /// Unsaved changes stand in the way of this action.
     Unsaved(Action),
+    Export,
+    Exported(Finished),
+    /// What to know about a song just imported.
+    Imported(Vec<String>),
 }
 
 pub struct App {
@@ -92,6 +102,8 @@ pub struct App {
     /// Set after asking to play, until the audio thread confirms.
     starting: bool,
     loading: Option<Loading>,
+    export: Settings,
+    exporting: Option<Exporting>,
     dialog: Option<Dialog>,
     audio_error: Option<String>,
     may_close: bool,
@@ -139,6 +151,8 @@ impl App {
             stale: false,
             starting: false,
             loading: None,
+            export: Settings::default(),
+            exporting: None,
             dialog: None,
             audio_error: None,
             may_close: false,
@@ -255,14 +269,50 @@ impl App {
         }
     }
 
-    /// Brings up a song that was just changed.
+    /// Brings up a song that was just changed, imported or taken away again.
     fn show_changed_song(&mut self, id: SongId, before: (usize, u32)) {
-        if self.song == Some(id) {
-            self.song_changed(before);
-        } else if let Some(document) = &self.document {
-            self.browser.reveal(&document.project, Item::Song(id));
-            self.select_song(id);
+        let Some(document) = &self.document else { return };
+        let songs = &document.project.songs;
+        if songs.contains_key(&id) {
+            if self.song == Some(id) {
+                self.song_changed(before);
+            } else {
+                self.browser.reveal(&document.project, Item::Song(id));
+                self.select_song(id);
+            }
+        } else if self.song == Some(id) {
+            // Gone, so show its neighbour.
+            let next = songs.range(id..).next().or(songs.iter().next_back()).map(|(id, _)| *id);
+            self.set_playing(false);
+            self.song = None;
+            if let Some(next) = next {
+                self.select_song(next);
+            }
         }
+    }
+
+    fn import_midi(&mut self, path: &Path) -> Result<()> {
+        let document = self
+            .document
+            .as_mut()
+            .context("Open a ROM or project first. The song will be played by that game's instruments")?;
+        let bytes = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+        let project = &document.project;
+        // Match instruments like the song being looked at.
+        let current = self.song.and_then(|id| project.songs.get(&id));
+        let used = current.and_then(|s| s.tracks.iter().find_map(|t| t.instrument_at(u32::MAX)));
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let bank = current.and_then(|s| s.bank);
+        let imported = midi::import(&bytes, project, &name, bank, used.or(self.instrument))?;
+        let id = document.history.add_song(&mut document.project, imported.song);
+        let before = self.snapshot();
+        self.tab = Tab::Songs;
+        self.release_keys();
+        self.show_changed_song(id, before);
+        if !imported.remarks.is_empty() {
+            self.dialog = Some(Dialog::Imported(imported.remarks));
+        }
+        Ok(())
     }
 
     fn load_song(&mut self, tick: u64) {
@@ -401,6 +451,23 @@ impl App {
                 };
             }
             Action::SaveAs => self.save_as(),
+            Action::ExportDialog(choice) => {
+                if let Some(document) = self.document.as_ref().filter(|_| self.exporting.is_none()) {
+                    self.export.choice = choice.unwrap_or(self.export.choice);
+                    self.export.prepare(document, self.mode);
+                    self.dialog = Some(Dialog::Export);
+                }
+            }
+            Action::ImportDialog => {
+                let dialog = rfd::FileDialog::new().set_title("Import MIDI");
+                let chosen = dialog.add_filter("MIDI files", &["mid", "midi", "rmi", "kar"]).pick_file();
+                self.actions.extend(chosen.map(Action::ImportMidi));
+            }
+            Action::ImportMidi(path) => {
+                if let Err(error) = self.import_midi(&path) {
+                    self.dialog = Some(Dialog::Error(format!("{error:#}")));
+                }
+            }
             Action::Tab(tab) => {
                 self.release_keys();
                 self.tab = tab;
@@ -496,7 +563,14 @@ impl App {
                 Err(error) => self.dialog = Some(Dialog::Error(format!("{error:#}"))),
             }
         }
-        if self.loading.is_some() {
+        if let Some(result) = self.exporting.as_mut().and_then(Exporting::poll) {
+            self.exporting = None;
+            self.dialog = Some(match result {
+                Ok(finished) => Dialog::Exported(finished),
+                Err(error) => Dialog::Error(format!("{error:#}")),
+            });
+        }
+        if self.loading.is_some() || self.exporting.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
@@ -517,7 +591,11 @@ impl App {
         }
 
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
-        self.actions.extend(dropped.map(Action::Open));
+        self.actions.extend(dropped.map(|path| {
+            let midi =
+                |e: &std::ffi::OsStr| ["mid", "midi", "rmi", "kar"].iter().any(|m| e.eq_ignore_ascii_case(m));
+            if path.extension().is_some_and(midi) { Action::ImportMidi(path) } else { Action::Open(path) }
+        }));
 
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
@@ -625,6 +703,15 @@ impl App {
                 if ui.button("Save as…").on_hover_text("Ctrl+Shift+S").clicked() {
                     self.actions.push(Action::SaveAs);
                 }
+                ui.separator();
+                let hint = "Add a MIDI file as a new song, or drop one here";
+                if ui.button("Import…").on_hover_text(hint).clicked() {
+                    self.actions.push(Action::ImportDialog);
+                }
+                let button = ui.add_enabled(self.exporting.is_none(), egui::Button::new("Export…"));
+                if button.on_hover_text("Save songs as WAV or MIDI, or instruments as SF2").clicked() {
+                    self.actions.push(Action::ExportDialog(None));
+                }
             });
             if let Some(document) = &self.document {
                 ui.separator();
@@ -664,6 +751,9 @@ impl App {
                         self.open_audio();
                     }
                     ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {error}"));
+                }
+                if let Some(exporting) = &self.exporting {
+                    exporting.show(ui);
                 }
                 if let Some(loading) = &self.loading {
                     ui.add(egui::ProgressBar::new(loading.progress).desired_width(140.0));
@@ -711,6 +801,28 @@ impl App {
                             ui.label(warning);
                         }
                     });
+                    ui.add_space(10.0);
+                    keep = !ui.button("Close").clicked();
+                }
+                Dialog::Export => {
+                    let Some(document) = &self.document else { return keep = false };
+                    match self.export.show(ui, &document.project, self.song) {
+                        Some(Answer::Export) => {
+                            keep = false;
+                            let export = self.export.export(&document.project, self.song);
+                            self.exporting = export.map(|export| Exporting::start(export, document));
+                        }
+                        Some(Answer::Cancel) => keep = false,
+                        None => {}
+                    }
+                }
+                Dialog::Exported(finished) => keep = finished.show(ui),
+                Dialog::Imported(remarks) => {
+                    ui.heading("Song imported");
+                    ui.add_space(6.0);
+                    for remark in remarks {
+                        ui.label(remark);
+                    }
                     ui.add_space(10.0);
                     keep = !ui.button("Close").clicked();
                 }
@@ -896,6 +1008,48 @@ mod tests {
         }));
         window.settle();
         assert!(window.app.stale, "a note drawn under the playhead must be picked up");
+    }
+
+    #[test]
+    fn export_then_import() {
+        let mut window = Window::new();
+        let folder = std::env::temp_dir().join(format!("cartwright-ui-export-{}", std::process::id()));
+        window.click("Export…");
+        assert!(window.shows("WAV audio") && window.shows("No folder chosen yet"));
+        window.app.export.folder = Some(folder.clone());
+        window.click("All music (2)");
+        window.click("WAV audio");
+        window.click("MIDI");
+        window.click("To bring back into Cartwright");
+        window.click("Instruments (SF2)");
+        window.click("Export 3 files");
+        while !window.shows("Export finished") {
+            window.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(window.shows("3 files saved"));
+        window.click("Close");
+        assert!(!window.app.is_modified(), "exporting changes nothing");
+        window.click("Export…");
+        assert!(window.shows("3 files there will be replaced."));
+        window.click("Cancel");
+
+        // Our own file comes back the same, as a new song that can be undone.
+        let file = folder.join("TESTGAME - Song 001.mid");
+        window.app.actions.push(Action::ImportMidi(file));
+        window.settle();
+        assert!(window.app.dialog.is_none());
+        assert_eq!((window.app.song, window.name(2)), (Some(SongId(2)), "Song 001"));
+        let songs = &window.app.document.as_ref().unwrap().project.songs;
+        assert_eq!(songs[&SongId(2)].tracks[0].notes, songs[&SongId(1)].tracks[0].notes);
+        window.app.actions.push(Action::Undo);
+        window.settle();
+        assert_eq!(window.app.document.as_ref().unwrap().project.songs.len(), 2);
+
+        window.app.actions.push(Action::ImportMidi(folder.join("TESTGAME.sf2")));
+        window.settle();
+        assert!(window.shows("That didn't work") && window.shows("not a MIDI file"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

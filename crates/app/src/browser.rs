@@ -5,6 +5,7 @@ use eframe::egui::text::CCursorRange;
 use eframe::egui::{self, Align, Layout, Response, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::app::{Action, App, Tab};
+use crate::export::Choice;
 use crate::widgets::{Icon, clock, icon_button};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,6 +160,12 @@ fn name_cell(
                 }
                 if ui.add(egui::Button::new("Rename").shortcut_text("F2")).clicked() {
                     actions.push(Action::StartRename(item));
+                }
+                if let Item::Song(id) = item
+                    && ui.button("Export…").clicked()
+                {
+                    actions.push(Action::SelectSong(id));
+                    actions.push(Action::ExportDialog(Some(Choice::Current)));
                 }
             });
             return Some(response);
