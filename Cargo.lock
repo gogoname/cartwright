@@ -531,7 +531,9 @@ dependencies = [
  "cartwright-exchange",
  "cartwright-formats",
  "eframe",
+ "raw-window-handle",
  "rfd",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

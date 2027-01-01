@@ -6,6 +6,8 @@ mod browser;
 mod document;
 mod export;
 mod instrument_view;
+#[cfg(windows)]
+mod monitors;
 mod piano_roll;
 mod recovery;
 mod song_view;
@@ -27,5 +29,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let file = std::env::args_os().nth(1).map(PathBuf::from);
-    eframe::run_native("Cartwright", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, file)))))
+    eframe::run_native(
+        "Cartwright",
+        options,
+        Box::new(|cc| {
+            #[cfg(windows)]
+            monitors::steady_window(cc);
+            Ok(Box::new(app::App::new(&cc.egui_ctx, file)))
+        }),
+    )
 }
