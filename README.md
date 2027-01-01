@@ -28,7 +28,7 @@ driver as well as the console.
 |---|---|---|
 | Game Boy Advance | Nintendo's standard driver (MP2K, also called M4A or Sappy) | Pokémon Emerald, The Minish Cap |
 | Nintendo DS | Nintendo's standard format (SDAT) | Mario Kart DS, Pokémon Platinum |
-| Super Nintendo | Nintendo's own driver (N-SPC) | A Link to the Past, Super Mario World, Super Metroid |
+| Super Nintendo | Nintendo's own driver (N-SPC) | A Link to the Past, EarthBound, Super Mario World, Super Metroid |
 | Super Nintendo | Square's driver, in its later version | Final Fantasy III (VI in Japan) |
 
 Known gaps:
