@@ -11,7 +11,7 @@ cartwright-core.workspace = true
 cartwright-engine.workspace = true
 cartwright-exchange.workspace = true
 cartwright-formats.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.18"
 
 # Both are already part of eframe.
