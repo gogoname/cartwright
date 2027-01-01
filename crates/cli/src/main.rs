@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -7,8 +5,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use cartwright_core::project::EXTENSION;
-use cartwright_core::{Category, Project, SongId, wav};
-use cartwright_engine::{Mode, RenderOptions, SoundBank, render};
+use cartwright_core::{Category, History, Project, SongId};
+use cartwright_engine::{Mode, RenderOptions, SoundBank};
+use cartwright_exchange::{Export, Instruments, Progress, Style, midi};
 use cartwright_formats::{RomImage, detect, drivers};
 
 const USAGE: &str = "\
@@ -26,6 +25,17 @@ Usage:
       --clean                               Full quality instead of console sound
       --loops <count>                       Default: 2
       --fade <seconds>                      Default: 8
+  cartwright export <project> [song number]... [options]
+                                            Save songs or instruments for other software
+      --wav, --midi, --sf2                  What to save. SF2 holds the songs' instruments,
+                                            or every instrument if no song is given
+      --music                               All music instead of numbered songs
+      --exact                               MIDI with the game's own volumes and loops, to bring
+                                            back to Cartwright rather than use elsewhere
+                                            and all the options of `render`
+  cartwright import <project> <MIDI file> [options]
+                                            Add a MIDI file to a project as a new song
+      --like <song number>                  Use the instruments of this song
   cartwright songs <project>                List a project's songs
   cartwright check <project>                Summarise a project and its warnings
 ";
@@ -47,7 +57,9 @@ fn run(args: &[String]) -> Result<()> {
         [] | ["help" | "-h" | "--help"] => print!("{USAGE}"),
         ["info", rom] => info(Path::new(rom))?,
         ["extract", rom, options @ ..] => extract(Path::new(rom), options)?,
-        ["render", project, options @ ..] => render_songs(Path::new(project), options)?,
+        ["render", project, options @ ..] => export(Path::new(project), options, true)?,
+        ["export", project, options @ ..] => export(Path::new(project), options, false)?,
+        ["import", project, file, options @ ..] => import(Path::new(project), Path::new(file), options)?,
         ["songs", project] => songs(&Project::load(Path::new(project))?),
         ["check", project] => check(&Project::load(Path::new(project))?),
         _ => bail!("unknown command\n\n{USAGE}"),
@@ -116,15 +128,20 @@ fn extract(path: &Path, options: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn render_songs(path: &Path, options: &[&str]) -> Result<()> {
+fn export(path: &Path, options: &[&str], wav: bool) -> Result<()> {
     let mut settings = RenderOptions::default();
-    let mut folder = PathBuf::from(".");
-    let mut numbers = Vec::new();
+    let mut export = Export { songs: Vec::new(), folder: ".".into(), wav: None, midi: None, sf2: None };
+    let (mut wav, mut exact, mut all) = (wav, false, false);
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let mut value = || options.next().with_context(|| format!("{option} needs a value"));
         match *option {
-            "-d" | "--folder" => folder = PathBuf::from(value()?),
+            "-d" | "--folder" => export.folder = PathBuf::from(value()?),
+            "--wav" => wav = true,
+            "--midi" => export.midi = Some(Style::Standard),
+            "--sf2" => export.sf2 = Some(Instruments::Used),
+            "--exact" => exact = true,
+            "--music" => all = true,
             "--clean" => settings.mode = Mode::Clean,
             "--loops" => settings.loops = value()?.parse().context("--loops needs a whole number")?,
             "--fade" => {
@@ -134,32 +151,74 @@ fn render_songs(path: &Path, options: &[&str]) -> Result<()> {
             }
             number => {
                 let number = number.parse().with_context(|| format!("unknown option {number}"))?;
-                numbers.push(SongId(number));
+                if !export.songs.contains(&SongId(number)) {
+                    export.songs.push(SongId(number));
+                }
             }
         }
     }
-    ensure!(!numbers.is_empty(), "give song numbers; `cartwright songs` lists them");
+    export.wav = wav.then_some(settings);
+    ensure!(!exact || export.midi.is_some(), "--exact only applies to --midi");
+    if exact {
+        export.midi = Some(Style::Exact);
+    }
+    ensure!(
+        export.wav.is_some() || export.midi.is_some() || export.sf2.is_some(),
+        "choose what to export: --wav, --midi, --sf2 or several"
+    );
 
     let project = Project::load(path)?;
+    if let Some(id) = export.songs.iter().find(|id| !project.songs.contains_key(id)) {
+        bail!("there is no song {}", id.0);
+    }
+    if all {
+        let music = project.songs.iter().filter(|(_, s)| s.category == Category::Music && s.note_count() > 0);
+        export.songs = music.map(|(id, _)| *id).collect();
+    } else if export.songs.is_empty() {
+        ensure!(
+            export.wav.is_none() && export.midi.is_none(),
+            "give song numbers, or --music for all music; `cartwright songs` lists them"
+        );
+        export.sf2 = Some(Instruments::All);
+    }
+
     let bank = Arc::new(SoundBank::new(&project));
-    std::fs::create_dir_all(&folder).with_context(|| format!("could not create {}", folder.display()))?;
     let started = Instant::now();
-    for id in &numbers {
-        let song = project.songs.get(id).with_context(|| format!("there is no song {}", id.0))?;
-        let audio = render(&project, &bank, song, &settings);
-        let pcm: Vec<i16> = audio.iter().flatten().map(|s| (s * 32767.0).round() as i16).collect();
-        let kind = if settings.mode == Mode::Clean { " (clean)" } else { "" };
-        let file = folder.join(format!("Song {:03}{kind}.wav", id.0));
-        let save = || -> Result<()> {
-            let mut out = BufWriter::new(File::create(&file)?);
-            wav::write(&mut out, 2, settings.rate, 60, None, &pcm)?;
-            out.into_inner().map_err(|e| e.into_error())?;
-            Ok(())
-        };
-        save().with_context(|| format!("could not save {}", file.display()))?;
+    let outcome = export.run(&project, &bank, &Progress::default())?;
+    for file in &outcome.files {
         println!("{}", file.display());
     }
-    println!("Saved {} file(s) in {:.1} s", numbers.len(), started.elapsed().as_secs_f64());
+    println!("Saved {} file(s) in {:.1} s", outcome.files.len(), started.elapsed().as_secs_f64());
+    ensure!(outcome.failed.is_empty(), "some files could not be made:\n{}", outcome.failed.join("\n"));
+    Ok(())
+}
+
+fn import(path: &Path, file: &Path, options: &[&str]) -> Result<()> {
+    let mut like = None;
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let mut value = || options.next().with_context(|| format!("{option} needs a value"));
+        match *option {
+            "--like" => like = Some(SongId(value()?.parse().context("--like needs a song number")?)),
+            other => bail!("unknown option {other}"),
+        }
+    }
+    let mut project = Project::load(path)?;
+    let model = match like {
+        Some(id) => Some(project.songs.get(&id).with_context(|| format!("there is no song {}", id.0))?),
+        None => project.songs.values().find(|s| s.category == Category::Music && s.note_count() > 0),
+    };
+    let bytes = std::fs::read(file).with_context(|| format!("could not read {}", file.display()))?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let bank = model.and_then(|song| song.bank);
+    let first = model.and_then(|song| song.tracks.iter().find_map(|t| t.instrument_at(u32::MAX)));
+    let imported = midi::import(&bytes, &project, &name, bank, first)?;
+    let id = History::default().add_song(&mut project, imported.song);
+    project.save(path)?;
+    println!("Added as song {}", id.0);
+    for remark in imported.remarks {
+        println!("  {remark}");
+    }
     Ok(())
 }
 

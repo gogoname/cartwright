@@ -1,8 +1,10 @@
 //! Moves music between projects and other software.
 
+mod batch;
 pub mod midi;
 pub mod sf2;
 
+pub use batch::{Export, Instruments, Outcome, Progress, WavOptions};
 use cartwright_core::InstrumentId;
 
 /// How songs are written to MIDI.

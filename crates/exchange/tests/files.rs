@@ -1,9 +1,9 @@
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cartwright_core::*;
-use cartwright_exchange::{Style, midi, sf2};
+use cartwright_exchange::{Export, Instruments, Progress, Style, midi, sf2};
 use common::*;
 
 const FRAME: f64 = 59.7275;
@@ -336,4 +336,37 @@ fn damaged_midi_is_refused_politely() {
         }
     }
     assert!(midi::import(b"RIFF....", &project, "x", None, None).is_err());
+}
+
+#[test]
+fn batch_export() {
+    let mut project = project();
+    for id in 0..3 {
+        let mut song = song(id, &[60]);
+        song.name = if id == 2 { "Other/song".into() } else { "Tune".into() };
+        song.set_loop(None);
+        song.tracks[0].end = 48;
+        project.songs.insert(SongId(id), song);
+    }
+    let folder = std::env::temp_dir().join(format!("cartwright-export-{}", std::process::id()));
+    let export = Export {
+        songs: vec![SongId(0), SongId(1), SongId(2), SongId(99)],
+        folder: folder.clone(),
+        wav: Some(Default::default()),
+        midi: Some(Style::Standard),
+        sf2: Some(Instruments::Used),
+    };
+    let bank = std::sync::Arc::new(cartwright_engine::SoundBank::new(&project));
+    let progress = Progress::default();
+    let outcome = export.run(&project, &bank, &progress).unwrap();
+    assert_eq!((outcome.files.len(), outcome.failed.len()), (7, 0));
+    assert_eq!(outcome.files, export.paths(&project));
+    let names: BTreeSet<String> =
+        std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.contains("Test_ game_ - Tune (0).wav") && names.contains("Test_ game_ - Tune (1).mid"));
+    assert!(names.contains("Test_ game_ - Other_song.mid") && names.contains("Test_ game_.sf2"));
+
+    progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(export.run(&project, &bank, &progress).unwrap().files.is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
 }

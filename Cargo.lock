@@ -73,6 +73,7 @@ dependencies = [
  "anyhow",
  "cartwright-core",
  "cartwright-engine",
+ "cartwright-exchange",
  "cartwright-formats",
 ]
 
