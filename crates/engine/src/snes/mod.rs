@@ -14,10 +14,12 @@ use crate::synth::Console;
 mod chip;
 mod nspc;
 mod smoothing;
+mod square;
 
 pub use chip::shape;
 use chip::{CHIP_RATE, CHIP_VOICES, Chip, LONGEST_ECHO, MAX_VOICES, START_DELAY, Stage, Voice};
 pub(crate) use nspc::Nspc;
+pub(crate) use square::Square;
 
 const DEFAULT_BPM: f64 = 120.0;
 
@@ -28,6 +30,7 @@ pub(crate) struct Start {
     /// The sample's rate at the root key.
     pub rate: f64,
     pub velocity: u8,
+    pub envelope: Envelope,
 }
 
 /// Works out what to tell the chip, in one game company's own way.
@@ -38,6 +41,8 @@ pub(crate) trait Driver: Send + Sized {
 
     /// Chip samples between two updates.
     const FRAME: u32;
+    /// Whether changing to other noise also changes the notes that are held.
+    const NOISE_FOLLOWS: bool = false;
 
     fn new(profile: &DriverProfile) -> Self;
     fn set(track: &mut Self::Track, param: Param, value: i32);
@@ -48,6 +53,10 @@ pub(crate) trait Driver: Send + Sized {
     /// Carries on from how the track was before an edit.
     fn resume(_track: &mut Self::Track, _before: &Self::Track) {}
     fn start(&self, track: &Self::Track, start: &Start) -> Self::Note;
+    /// Whether a note that touches the one before goes on from it.
+    fn joins(_track: &Self::Track) -> bool {
+        false
+    }
     /// Before the events of a tick, for each track.
     fn begin_tick(_track: &mut Self::Track, _voices: &mut [Voice<Self::Note>], _index: usize) {}
     /// After the events of a tick.
@@ -93,6 +102,17 @@ pub(crate) struct Snes<D: Driver> {
 }
 
 impl<D: Driver> Snes<D> {
+    fn set_instrument(&mut self, index: usize, instrument: Option<u32>) {
+        self.tracks[index].instrument = instrument;
+        let voicing = |i| self.chip.bank.voicing(i, 60, 127);
+        if let Some(Sound::Hiss { speed }) =
+            instrument.and_then(voicing).map(|v| v.sound).filter(|_| D::NOISE_FOLLOWS)
+        {
+            let mine = |v: &&mut Voice<D::Note>| v.held() && usize::from(v.track) == index;
+            self.chip.voices.iter_mut().filter(mine).for_each(|v| v.noise = speed & 31);
+        }
+    }
+
     pub fn new(
         profile: &DriverProfile,
         bank: Arc<SoundBank>,
@@ -132,6 +152,7 @@ impl<D: Driver> Snes<D> {
             Param::EchoDelay => echo.delay = value.clamp(0, 15) as usize,
             Param::EchoFilter => echo.filter = value.max(0) as usize,
             Param::EchoSend => set_bit(&mut self.chip.sent, track, value != 0),
+            Param::PitchModulation => set_bit(&mut self.chip.bent, track, value != 0),
             _ => D::set(&mut self.tracks[track].own, param, value),
         }
     }
@@ -190,9 +211,11 @@ impl<D: Driver> Console for Snes<D> {
         for index in 0..self.sequencer.track_count() {
             let mine = |v: &&mut Voice<D::Note>| v.active() && usize::from(v.track) == index;
             for voice in self.chip.voices.iter_mut().filter(mine) {
+                voice.ended = None;
                 if let Some(gate) = &mut voice.gate {
                     *gate = gate.saturating_sub(1);
                     if *gate == 0 {
+                        voice.ended = Some(voice.stage);
                         voice.stage = Stage::Release;
                     }
                 }
@@ -203,7 +226,7 @@ impl<D: Driver> Console for Snes<D> {
             D::begin_tick(&mut self.tracks[index].own, &mut self.chip.voices, index);
             while let Some(event) = self.sequencer.next_event(index) {
                 match event {
-                    Event::Instrument(instrument) => self.tracks[index].instrument = instrument,
+                    Event::Instrument(instrument) => self.set_instrument(index, instrument),
                     Event::Param(param, value) => self.set(index, param, value),
                     Event::Glide(param, next) => D::glide(&mut self.tracks[index].own, param, next),
                     Event::Note { length, key, velocity, instrument } => {
@@ -244,15 +267,25 @@ impl<D: Driver> Console for Snes<D> {
             root_key: voicing.root_key.into(),
             rate,
             velocity,
+            envelope: voicing.envelope,
         };
         let note = self.driver.start(&self.tracks[index].own, &start);
+        let gate = (length > 0).then_some(length);
+        if D::joins(&self.tracks[index].own) {
+            let before = |v: &&mut Voice<D::Note>| usize::from(v.track) == index && v.sample == sample;
+            let mut voices = self.chip.voices.iter_mut().filter(before);
+            if let Some((voice, stage)) = voices.find_map(|v| v.ended.take().map(|stage| (v, stage))) {
+                (voice.note, voice.stage, voice.gate, voice.pressed) = (note, stage, gate, key);
+                return;
+            }
+        }
         let slot = self.find_voice(index);
         self.chip.voices[slot] = Voice {
             note,
             stage: Stage::Attack,
             track: index as u8,
             pressed: key,
-            gate: (length > 0).then_some(length),
+            gate,
             sample,
             noise,
             adsr1,
@@ -288,6 +321,7 @@ impl<D: Driver> Console for Snes<D> {
                 }
             }
             Event::Param(Param::EchoSend, value) => set_bit(&mut chip.sent, track, value != 0),
+            Event::Param(Param::PitchModulation, value) => set_bit(&mut chip.bent, track, value != 0),
             Event::Param(param, value) => D::set(&mut settings[track].own, param, value),
             Event::Glide(..) | Event::Note { .. } => {}
         });
@@ -349,6 +383,8 @@ impl<D: Driver> Console for Snes<D> {
 pub struct Registers {
     pub volume: [i32; 2],
     pub pitch: i32,
+    /// The speed of the noise it plays instead of a sample.
+    pub noise: Option<u8>,
     /// Whether a note began in this update.
     pub started: bool,
     /// Whether it's held and can still be heard.
@@ -376,8 +412,11 @@ pub fn trace(
     updates: usize,
     phase: u8,
 ) -> Vec<Trace> {
-    let snes = Snes::<Nspc>::new(profile, bank, sequence, CHIP_RATE, Mode::Faithful);
-    snes.trace(updates, phase)
+    if profile.id == "square" {
+        Snes::<Square>::new(profile, bank, sequence, CHIP_RATE, Mode::Faithful).trace(updates, phase)
+    } else {
+        Snes::<Nspc>::new(profile, bank, sequence, CHIP_RATE, Mode::Faithful).trace(updates, phase)
+    }
 }
 
 impl<D: Driver> Snes<D> {
@@ -395,6 +434,7 @@ impl<D: Driver> Snes<D> {
                     Registers {
                         volume: voice.volume,
                         pitch: voice.pitch,
+                        noise: voice.sample.is_none().then_some(voice.noise),
                         started: voice.delay == START_DELAY,
                         held: voice.held() && (voice.stage == Stage::Attack || voice.level > 0),
                     }

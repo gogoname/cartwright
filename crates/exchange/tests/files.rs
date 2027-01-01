@@ -287,10 +287,30 @@ fn snes_songs_come_back_from_midi() {
         instruments: [[0, 0x8F, 0xE0, 0, 4, 0], [0x8C, 0xFF, 0xE0, 0, 1, 0]].concat(),
         drums: vec![],
     };
-    let rom = cartwright_formats::RomImage::from_bytes(card.finish()).unwrap();
+    come_back_from_midi(card.finish());
+}
+
+#[test]
+fn square_songs_come_back_from_midi() {
+    let [low, high] = (0x3000u16 + 2).to_le_bytes();
+    let voice = [
+        0xD6, 5, 0xF0, 90, 0xF4, 200, 0xC4, 100, 0xC5, 9, 20, 0xC6, 20, 0xC7, 20, 110, 0xC8, 9, 3, 0xC9, 3,
+        16, 0xCF, 0xCB, 2, 9, 0x8F, 0xCD, 8, 30, 0xD2, 0xD4, 0xDB, 9, 0xDC, 0x20, 0xDD, 3, 0xDE, 2, 0xDF, 1,
+        0xE0, 20, 0xF2, 40, 0xF7, 3, 70, 0xF8, 4, 1, 0xE4, 7, 35, 0xE5, 21, 0xD3, 0xD5, 0xE1, 0xCE, 0xCC,
+        0xCA, 63, 0xF6, low, high,
+    ];
+    let card = cartwright_formats::testrom::SquareCard {
+        songs: vec![vec![voice.to_vec(), voice.to_vec()]],
+        base: 0x3000,
+    };
+    come_back_from_midi(card.finish());
+}
+
+fn come_back_from_midi(rom: Vec<u8>) {
+    let rom = cartwright_formats::RomImage::from_bytes(rom).unwrap();
     let (driver, candidate) = cartwright_formats::detect(&rom).unwrap();
     let project = driver.extract(&rom, &candidate, &mut |_| {}).unwrap();
-    let song = &project.songs[&SongId(1)];
+    let song = project.songs.values().next().unwrap();
     let bytes = midi::export(&project, song, Style::Exact).unwrap();
     let read = midi::import(&bytes, &project, "file", song.bank, None).unwrap();
     assert!(read.remarks.is_empty(), "{:?}", read.remarks);

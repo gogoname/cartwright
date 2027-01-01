@@ -94,7 +94,7 @@ pub(crate) enum Event {
 
 impl Sequence {
     pub fn new(project: &Project, song: &Song, bank: &SoundBank) -> Self {
-        let glides = project.driver.snes.is_some();
+        let glides = project.driver.id == "nspc";
         let tracks = song
             .tracks
             .iter()

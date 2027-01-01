@@ -60,6 +60,18 @@ fn every_song_survives_midi() {
     });
 }
 
+/// What SNES songs can set that SF2 and MIDI have no place for.
+const SNES_ONLY: [Param; 8] = [
+    Param::EchoLeft,
+    Param::EchoRight,
+    Param::Attack,
+    Param::Decay,
+    Param::Sustain,
+    Param::Release,
+    Param::TremoloDepth,
+    Param::PitchModulation,
+];
+
 #[test]
 fn other_software_plays_the_same_music() {
     for_each_game(|project| {
@@ -72,8 +84,13 @@ fn other_software_plays_the_same_music() {
         let (next, poor) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
         let work = || {
             while let Some((id, song)) = songs.get(next.fetch_add(1, Relaxed)) {
+                let mut song = (*song).clone();
+                if project.driver.snes.is_some() {
+                    let plain = |track: &mut Track| track.automation.retain(|p, _| !SNES_ONLY.contains(p));
+                    song.tracks.iter_mut().for_each(plain);
+                }
                 // The console's clock runs a little slower than the tempo says.
-                let mut slowed = (*song).clone();
+                let mut slowed = song.clone();
                 slowed
                     .tempo
                     .iter_mut()
@@ -81,14 +98,12 @@ fn other_software_plays_the_same_music() {
                 let midi = midi::export(project, &slowed, Style::Standard).unwrap();
                 let seconds = song.duration().min(20.0);
                 let (here, there) =
-                    (play_here(project, song, seconds), play_elsewhere(&font, &midi, seconds));
+                    (play_here(project, &song, seconds), play_elsewhere(&font, &midi, seconds));
                 let pitch = likeness(&semitones(&here), &semitones(&there));
                 let curve = |audio: &[[f32; 2]]| audio.chunks(11_025).map(loudness).collect::<Vec<_>>();
                 let volume = likeness(&curve(&here), &curve(&there));
                 println!("{} {:>4} pitch {pitch:.3} volume {volume:.3}", project.name, id.0);
-                // SF2 has no echo, which SNES songs use a lot.
-                let least = if project.driver.snes.is_some() { 0.97 } else { 0.98 };
-                if pitch < 0.85 || volume < least {
+                if pitch < 0.85 || volume < 0.98 {
                     poor.lock().unwrap().push(id.0);
                 }
             }

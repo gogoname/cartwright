@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cartwright_core::*;
 use cartwright_engine::{Mode, Sequence, SoundBank, Synth};
-use cartwright_formats::testrom::SnesCard;
+use cartwright_formats::testrom::{SnesCard, SquareCard};
 use cartwright_formats::{RomImage, detect};
 
 const RATE: u32 = 48_000;
@@ -117,5 +117,29 @@ fn echoes_follow_a_note() {
         let repeat = |i: usize| rms(&audio[i * 3072..][..3072], 0);
         assert!(repeat(2) > 0.001, "{mode:?}");
         assert!(repeat(2) > repeat(4) && repeat(4) > repeat(6));
+    }
+}
+
+#[test]
+fn squares_driver_plays_in_tune_and_joins_notes() {
+    // Two seconds of A, joined to the one an octave up, at 240 beats a minute.
+    let voice = [0xF0, 240, 0xC4, 127, 0xC6, 0, 0xDC, 0x20, 0xD6, 5, 0xE4, 9 * 14, 0xD7, 9 * 14, 0xEB];
+    let card = SquareCard { songs: vec![vec![voice.to_vec()]], base: 0 };
+    let rom = RomImage::from_bytes(card.finish()).unwrap();
+    let (driver, candidate) = detect(&rom).unwrap();
+    let project = driver.extract(&rom, &candidate, &mut |_| {}).unwrap();
+    let bank = Arc::new(SoundBank::new(&project));
+    let sequence = Arc::new(Sequence::new(&project, &project.songs[&SongId(0)], &bank));
+    for mode in MODES {
+        let mut audio = vec![[0.0; 2]; 2 * RATE as usize];
+        Synth::new(&project.driver, bank.clone(), sequence.clone(), RATE, mode).render(&mut audio);
+        let second = RATE as usize;
+        let (low, high) = (&audio[second / 10..second * 9 / 10], &audio[second * 11 / 10..second * 18 / 10]);
+        assert!(strength(low, 2000.0) > 0.05 && strength(high, 2000.0) < 0.01, "{mode:?}");
+        assert!(strength(high, 4000.0) > 0.05, "{mode:?}");
+        assert!(rms(low, 1) < SILENCE);
+        // Nothing starts over where they meet.
+        let joint = &audio[second - second / 50..second + second / 50];
+        assert!(joint.chunks(100).all(|part| rms(part, 0) > 0.03), "{mode:?}");
     }
 }

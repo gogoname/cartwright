@@ -7,6 +7,7 @@ use super::smoothing::SMOOTHING;
 use crate::Mode;
 use crate::bank::{Pcm, SoundBank};
 use crate::pcm::cubic;
+use crate::sequencer::MAX_TRACKS;
 
 pub const CHIP_RATE: f64 = 32_000.0;
 pub const CHIP_VOICES: usize = 8;
@@ -71,6 +72,8 @@ pub enum Stage {
 pub struct Voice<Note> {
     pub note: Note,
     pub stage: Stage,
+    /// The stage when the note's time ran out, if that was on this tick.
+    pub ended: Option<Stage>,
     pub track: u8,
     /// Key held down, for notes played by hand.
     pub pressed: u8,
@@ -187,8 +190,8 @@ impl<Note> Voice<Note> {
         Some(sum.clamp(-0x8000, 0x7FFF) & !1)
     }
 
-    fn step_position(&mut self, sample: &Pcm) {
-        self.fraction += self.pitch;
+    fn step_position(&mut self, sample: &Pcm, pitch: i32) {
+        self.fraction += pitch;
         self.index += (self.fraction >> 12) as u32;
         self.fraction &= 0xFFF;
         let length = sample.data.len() as u32;
@@ -259,9 +262,11 @@ pub struct Chip<Note> {
     pub bank: Arc<SoundBank>,
     pub mode: Mode,
     pub voices: [Voice<Note>; MAX_VOICES],
-    /// One bit per track: silenced, and sent to the echo.
+    /// One bit per track: silenced, sent to the echo, and with a pitch that follows
+    /// the sound of the track before.
     pub muted: u32,
     pub sent: u32,
+    pub bent: u32,
     pub echo: Echo,
     filters: Vec<[i8; 8]>,
     main_volume: u8,
@@ -281,6 +286,7 @@ impl<Note: Copy + Default> Chip<Note> {
             voices: [Voice::default(); MAX_VOICES],
             muted: 0,
             sent: 0,
+            bent: 0,
             echo: Echo::new(),
             filters,
             main_volume,
@@ -303,6 +309,8 @@ impl<Note: Copy + Default> Chip<Note> {
             let bit = (self.noise << 13 ^ self.noise << 14) & 0x4000;
             self.noise = bit ^ self.noise >> 1;
         }
+        // Each track's latest sound, which the next one's pitch may follow.
+        let mut heard = [0; MAX_TRACKS];
         for voice in self.voices.iter_mut().filter(|v| v.active()) {
             if voice.delay > 0 {
                 voice.delay -= 1;
@@ -323,8 +331,13 @@ impl<Note: Copy + Default> Chip<Note> {
             voice.step_envelope(self.counter);
             let track = usize::from(voice.track);
             if let Some(index) = voice.sample {
-                voice.step_position(&self.bank.samples[index as usize]);
+                let mut pitch = voice.pitch;
+                if let Some(before) = track.checked_sub(1).filter(|_| self.bent >> track & 1 != 0) {
+                    pitch = (pitch + (((heard[before] >> 5) * pitch) >> 10)).clamp(0, 0x3FFF);
+                }
+                voice.step_position(&self.bank.samples[index as usize], pitch);
             }
+            heard[track] = value;
             if self.muted >> track & 1 != 0 {
                 continue;
             }

@@ -159,8 +159,7 @@ impl Builder<'_> {
         if let Some(pan) = zone.pan {
             common.push((PAN, signed(f64::from(pan) / 64.0 * 500.0)));
         }
-        let speed = driver.param(cartwright_core::Param::LfoSpeed).map_or(22, |s| s.default);
-        let hertz = f64::from(speed) * Behaviour::of(driver).vibrato_hertz;
+        let hertz = Behaviour::of(driver).vibrato_hertz;
         common.push((LFO_FREQUENCY, signed(1200.0 * (hertz.max(0.1) / 8.176).log2())));
         let wave = matches!(zone.source, Source::Wave { .. });
         envelope(&mut common, zone, driver, wave);
