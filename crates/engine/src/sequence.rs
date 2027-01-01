@@ -1,4 +1,4 @@
-use cartwright_core::{LoopRange, Param, ParamSpec, Project, Song};
+use cartwright_core::{DriverProfile, LoopRange, Param, ParamSpec, Project, Song};
 
 use crate::SoundBank;
 
@@ -117,6 +117,20 @@ impl Sequence {
             reverb: song.reverb.unwrap_or(project.driver.default_reverb),
             priority: song.priority,
             ticks_per_quarter: song.ticks_per_quarter.max(1),
+        }
+    }
+
+    /// An empty song whose only track is ready for notes played by hand.
+    pub(crate) fn for_preview(driver: &DriverProfile) -> Self {
+        let events = vec![(0, Event::Param(Param::Volume, driver.new_track_volume()))];
+        Self {
+            tracks: vec![TrackEvents { events, loop_range: None, end: 0 }],
+            tempo: Vec::new(),
+            tempo_loop: None,
+            defaults: driver.params.clone(),
+            reverb: 0,
+            priority: 0,
+            ticks_per_quarter: 24,
         }
     }
 

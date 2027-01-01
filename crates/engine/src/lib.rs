@@ -1,6 +1,7 @@
 //! Plays songs the way the original console would.
 
 mod bank;
+mod live;
 mod mp2k;
 mod pcm;
 /// Facts about the Game Boy-style sound chip.
@@ -11,6 +12,7 @@ mod sequencer;
 mod synth;
 
 pub use bank::SoundBank;
+pub use live::{METERS, Player};
 pub use render::{RenderOptions, render};
 pub use sequence::Sequence;
 pub use synth::Synth;
