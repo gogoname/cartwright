@@ -2,15 +2,17 @@
 
 mod detect;
 mod sequence;
+mod voices;
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
-use cartwright_core::{Category, DriverProfile, Param, ParamSpec, Project, Song, SongId, SongOrigin};
+use cartwright_core::{BankId, Category, DriverProfile, Param, ParamSpec, Project, Song, SongId, SongOrigin};
 
 use crate::parsed::{self, ParsedTrack};
 use crate::rom::Reader;
 use crate::{Candidate, Progress, RomImage, SoundDriver, System};
+use voices::VoiceLoader;
 
 pub(crate) const MAX_TRACKS: u8 = 16;
 /// Tempo the driver starts every song with.
@@ -85,7 +87,9 @@ impl SoundDriver for Mp2k {
         let entries = detect::read_table(rom, candidate.offset);
         ensure!(entries.iter().any(Option::is_some), "the song table is empty");
 
-        let mut songs: BTreeMap<SongId, Song> = BTreeMap::new();
+        // Sequences come first: which keys they use decides how drum kits are read.
+        let mut voices = VoiceLoader::new(rom);
+        let mut found: Vec<(SongId, u16, SongHeader, Vec<ParsedTrack>)> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             progress(Progress { done: index, total: entries.len() });
             let Some((header, player)) = entry else { continue };
@@ -93,9 +97,30 @@ impl SoundDriver for Mp2k {
             for (i, track) in tracks.iter().enumerate() {
                 warnings.extend(track.warnings.iter().map(|w| format!("Song {index}, track {}: {w}", i + 1)));
             }
-            let id = SongId(index as u32);
-            songs.insert(id, build_song(id, *player, header, tracks));
+            if !tracks.is_empty() {
+                voices.add_bank(header.voices);
+                for note in tracks.iter().flat_map(|t| &t.notes) {
+                    if let Some(program) = note.program {
+                        voices.mark_used(header.voices, program, note.key);
+                    }
+                }
+                // A program selected but never played still belongs to the song.
+                for (_, program) in tracks.iter().flat_map(|t| &t.programs) {
+                    voices.mark_selected(header.voices, *program);
+                }
+            }
+            found.push((SongId(index as u32), *player, header.clone(), tracks));
         }
+
+        let loaded = voices.load(&mut warnings);
+        let mut songs: BTreeMap<SongId, Song> = found
+            .into_iter()
+            .map(|(id, player, header, tracks)| {
+                let bank = loaded.bank_ids.get(&header.voices).copied().filter(|_| !tracks.is_empty());
+                let programs = bank.and_then(|b| loaded.banks.get(&b)).map(|b| &b.programs);
+                (id, build_song(id, player, &header, tracks, bank, programs))
+            })
+            .collect();
         parsed::settle_categories(&mut songs);
 
         progress(Progress { done: entries.len(), total: entries.len() });
@@ -104,23 +129,30 @@ impl SoundDriver for Mp2k {
             source: Some(image.source_info(candidate.offset)),
             driver: profile(self, detect::sound_mode(rom)),
             songs,
-            instruments: BTreeMap::new(),
-            banks: BTreeMap::new(),
-            samples: BTreeMap::new(),
+            instruments: loaded.instruments,
+            banks: loaded.banks,
+            samples: loaded.samples,
             warnings,
         })
     }
 }
 
-fn build_song(id: SongId, player: u16, header: &SongHeader, parsed: Vec<ParsedTrack>) -> Song {
+fn build_song(
+    id: SongId,
+    player: u16,
+    header: &SongHeader,
+    parsed: Vec<ParsedTrack>,
+    bank: Option<BankId>,
+    programs: Option<&BTreeMap<u16, cartwright_core::InstrumentId>>,
+) -> Song {
     let mut song = Song {
         name: format!("Song {:03}", id.0),
         category: Category::Music,
         favourite: false,
         ticks_per_quarter: 24,
         tempo: parsed::tempo(&parsed, DEFAULT_BPM),
-        tracks: parsed::tracks(parsed, None),
-        bank: None,
+        tracks: parsed::tracks(parsed, programs),
+        bank,
         reverb: (header.reverb & 0x80 != 0).then_some(header.reverb & 0x7F),
         priority: header.priority,
         origin: Some(SongOrigin { index: id.0, address: header.address, player }),

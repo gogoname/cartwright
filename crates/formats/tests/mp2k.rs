@@ -125,6 +125,83 @@ fn ties_end_on_command_at_track_end_or_across_the_loop() {
 }
 
 #[test]
+fn instrument_switch_inside_a_chord() {
+    let (song, project) =
+        track(&[0xBD, 0, 0xD7, 60, 100, 0xBD, 1, 0xD7, 64, 100, 0x98, 0xD7, 67, 0x98, FINE]);
+    let track = &song.tracks[0];
+    let bank = &project.banks[&song.bank.unwrap()].programs;
+    assert_eq!(track.notes[0].instrument, Some(bank[&0]));
+    assert_eq!(track.notes[1].instrument, None);
+    assert_eq!(track.programs.last().unwrap().instrument, Some(bank[&1]));
+}
+
+#[test]
+fn instruments_of_every_kind() {
+    let mut rom = TestRom::default();
+    let looped = rom.sample(13379, Some(1), &[-128, 0, 127, 64]);
+    let mut packed = vec![10u8, 0x01, 0x2F]; // 10, +1, +4, -1
+    packed.resize(33, 0);
+    let compressed = rom.words(&[1, 8000 * 1024, 0, 64]);
+    rom.data.extend_from_slice(&packed);
+    let wave = rom.add(&[0x5A; 16]);
+    let split_group =
+        rom.add(&[voice(0, 60, 0, 0, looped, ENVELOPE), voice(8, 60, 0, 0, compressed, ENVELOPE)].concat());
+    let split_table: Vec<u8> = (0..128).map(|k| u8::from(k >= 60)).collect();
+    let split_table = rom.add(&split_table);
+    let mut kit = vec![0xFF; 36 * 12];
+    kit.extend(voice(0, 48, 0, 0xC0 - 20, looped, ENVELOPE));
+    kit.extend(voice(4, 50, 0, 0, 1, [0, 1, 2, 3]));
+    // Padding, which should not appear as playable drums.
+    (0..5).for_each(|_| kit.extend(voice(1, 60, 0, 0, 2, [0, 0, 15, 0])));
+    kit.extend([0xFF; 12]);
+    let kit = rom.add(&kit);
+    let voices = rom.add(
+        &[
+            voice(0x40, 0, 0, 0, split_group, split_table.to_le_bytes()),
+            voice(0x80, 0, 0, 0, kit, [0; 4]),
+            voice(1, 60, 7, 0x16, 3, [1, 2, 3, 4]),
+            voice(3, 60, 0, 0, wave, [0, 0, 15, 0]),
+            voice(0, 60, 0, 0, 0x0900_0000, ENVELOPE), // unreadable
+        ]
+        .concat(),
+    );
+    let player = rom.add(&[0xBD, 0, 0xD0, 60, 100, 0xBD, 1, 0xD0, 36, 0xBD, 4, 0xD0, 60, 0x81, FINE]);
+    rom.song(voices, 0xB2, &[player]);
+    rom.song(voices, 0, &[player]);
+    let project = extract(rom.finish());
+
+    let song = &project.songs[&SongId(0)];
+    assert_eq!(song.reverb, Some(0x32));
+    let get = |program: u16| &project.instruments[&project.banks[&song.bank.unwrap()].programs[&program]];
+
+    let split = get(0);
+    assert_eq!(split.zones.iter().map(|z| (z.key_low, z.key_high)).collect::<Vec<_>>(), [(0, 59), (60, 127)]);
+    let sample_of = |zone: &Zone| match zone.source {
+        Source::Sample { sample, fixed_rate, .. } => (&project.samples[&sample], fixed_rate),
+        _ => panic!("not a sample"),
+    };
+    let (first, fixed) = sample_of(&split.zones[0]);
+    assert_eq!(
+        (&first.pcm[..], first.loop_start, first.rate, fixed),
+        (&[-32768, 0, 32512, 16384][..], Some(1), 13379.0, false)
+    );
+    let (second, fixed) = sample_of(&split.zones[1]);
+    assert_eq!(second.pcm[..5].iter().map(|s| s >> 8).collect::<Vec<_>>(), [10, 11, 15, 14, 14]);
+    assert_eq!((second.pcm.len(), second.loop_start, fixed), (64, None, true));
+
+    let kit = get(1);
+    let drums: Vec<_> = kit.zones.iter().map(|z| (z.key_low, z.key_high, z.fixed_key, z.pan)).collect();
+    assert_eq!(drums, [(36, 36, Some(48), Some(-20)), (37, 37, Some(50), None)]);
+    assert_eq!(kit.zones[1].source, Source::Noise { short: true });
+
+    assert_eq!(get(2).zones[0].source, Source::Square { duty: 3, sweep: Some(0x16) });
+    assert_eq!(get(2).zones[0].hardware_length, 7);
+    assert_eq!(get(3).zones[0].source, Source::Wave { steps: [0x5A; 16] });
+    assert_eq!(song.tracks[0].programs[2].instrument, None);
+    assert!(project.warnings.iter().any(|w| w.contains("Instrument 4")), "{:?}", project.warnings);
+}
+
+#[test]
 fn hostile_sequences_end_with_a_warning() {
     let warned = |data: Vec<u8>, text: &str| {
         let project = extract(data);
