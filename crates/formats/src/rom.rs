@@ -5,17 +5,19 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use cartwright_core::SourceInfo;
 
-use crate::{gba, sha1};
+use crate::{gba, nds, sha1};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Gba,
+    Nds,
 }
 
 impl fmt::Display for System {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             System::Gba => "Game Boy Advance",
+            System::Nds => "Nintendo DS",
         })
     }
 }
@@ -27,8 +29,8 @@ pub struct RomImage {
     pub data: Vec<u8>,
 }
 
-/// No supported cartridge is larger than this (the biggest are 32 MB).
-const MAX_SIZE: u64 = 32 << 20;
+/// No supported cartridge is larger than this (the biggest DS cards are 512 MB).
+const MAX_SIZE: u64 = 512 << 20;
 
 impl RomImage {
     pub fn open(path: &Path) -> Result<Self> {
@@ -45,10 +47,13 @@ impl RomImage {
         if data.starts_with(b"PK\x03\x04") || data.starts_with(b"7z\xBC\xAF") {
             bail!("this is a compressed archive; extract the ROM from it first");
         }
+        if nds::is_rom(&data) {
+            return Ok(nds::load(data));
+        }
         if gba::is_rom(&data) {
             return Ok(gba::load(data));
         }
-        bail!("not a recognised ROM (supported: Game Boy Advance)")
+        bail!("not a recognised ROM (supported: Game Boy Advance, Nintendo DS)")
     }
 
     pub fn source_info(&self, song_table: u32) -> SourceInfo {

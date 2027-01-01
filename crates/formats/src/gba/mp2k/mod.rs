@@ -154,6 +154,7 @@ fn build_song(
         tracks: parsed::tracks(parsed, programs),
         bank,
         reverb: (header.reverb & 0x80 != 0).then_some(header.reverb & 0x7F),
+        volume: 127,
         priority: header.priority,
         origin: Some(SongOrigin { index: id.0, address: header.address, player }),
     };

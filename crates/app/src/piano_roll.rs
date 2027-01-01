@@ -53,6 +53,18 @@ impl Lane {
                 Param::EchoVolume => "Echo volume",
                 Param::EchoLength => "Echo length",
                 Param::Priority => "Priority",
+                Param::Expression => "Expression",
+                Param::MasterVolume => "Song volume",
+                Param::ModRange => "Vibrato range",
+                Param::Sweep => "Pitch sweep",
+                Param::Portamento => "Slide on or off",
+                Param::PortamentoKey => "Slide from key",
+                Param::PortamentoTime => "Slide time",
+                Param::Legato => "Join notes",
+                Param::Attack => "Attack",
+                Param::Decay => "Decay",
+                Param::Sustain => "Sustain",
+                Param::Release => "Release",
             },
         }
     }

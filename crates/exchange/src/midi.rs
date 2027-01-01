@@ -26,7 +26,7 @@ const MAX_TRACKS: usize = 32;
 const DRUM_CHANNEL: u8 = 9;
 
 /// In the order they're numbered, so only ever add to the end.
-const PRIVATE_PARAMS: [Param; 7] = [
+const PRIVATE_PARAMS: [Param; 18] = [
     Param::LfoSpeed,
     Param::LfoDelay,
     Param::ModType,
@@ -34,6 +34,17 @@ const PRIVATE_PARAMS: [Param; 7] = [
     Param::EchoLength,
     Param::Priority,
     Param::KeyShift,
+    Param::MasterVolume,
+    Param::ModRange,
+    Param::Sweep,
+    Param::Portamento,
+    Param::PortamentoKey,
+    Param::PortamentoTime,
+    Param::Legato,
+    Param::Attack,
+    Param::Decay,
+    Param::Sustain,
+    Param::Release,
 ];
 
 /// Settings up to 255 need a second message for their lowest bit.
@@ -173,7 +184,12 @@ pub fn export(project: &Project, song: &Song, style: Style) -> Result<Vec<u8>> {
     let resolution = u16::try_from(quarter * scale).ok().filter(|r| *r < 0x8000);
     let resolution = resolution.context("the song's timing is too fine for MIDI")?;
     let kind = if style == Style::Exact { "exact" } else { "standard" };
-    let signature = format!("{SIGNATURE} driver={} game={} style={kind}", project.driver.id, game(project),);
+    let signature = format!(
+        "{SIGNATURE} driver={} game={} style={kind} volume={}",
+        project.driver.id,
+        game(project),
+        song.volume
+    );
 
     // One loop for all tracks if there is one, or each their own if exact.
     let written_out;
@@ -198,7 +214,7 @@ pub fn export(project: &Project, song: &Song, style: Style) -> Result<Vec<u8>> {
     let mut tracks = vec![conductor.finish(song.end(), scale)];
     let channels: Vec<u8> = (0..16).filter(|c| *c != DRUM_CHANNEL).chain([DRUM_CHANNEL]).collect();
     for (index, track) in song.tracks.iter().enumerate() {
-        let mut events = export_track(project, track, channels[index % 16], style);
+        let mut events = export_track(project, song, track, channels[index % 16], style);
         if let (None, Some(range)) = (common, track.loop_range) {
             loop_markers(&mut events, range);
         }
@@ -210,7 +226,13 @@ pub fn export(project: &Project, song: &Song, style: Style) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn export_track<'a>(project: &Project, track: &'a Track, channel: u8, style: Style) -> Events<'a> {
+fn export_track<'a>(
+    project: &Project,
+    song: &Song,
+    track: &'a Track,
+    channel: u8,
+    style: Style,
+) -> Events<'a> {
     let volumes = Volumes::new(style);
     let (lowest, bends) = bends(&project.driver);
     // Order on one tick: endings, settings, then notes with their instruments.
@@ -232,16 +254,24 @@ fn export_track<'a>(project: &Project, track: &'a Track, channel: u8, style: Sty
             Param::Volume => {
                 let (low, high) = project.driver.param(param).map_or((0, 127), |s| (s.min, s.max));
                 let volume = if high > 127 { value >> 1 } else { (value - low) * 127 / (high - low).max(1) };
-                events.control(tick, SETTING, channel, 7, volumes.to_midi(volume));
+                // Other software has no volume for a whole song.
+                let whole = if style == Style::Standard { i32::from(song.volume) } else { 127 };
+                events.control(tick, SETTING, channel, 7, volumes.to_midi(volume * whole / 127));
                 if high > 127 {
                     events.control(tick, SETTING, channel, 39, (value as u8 & 1) << 6);
                 }
             }
             Param::Pan => events.control(tick, SETTING, channel, 10, (value + 64).clamp(0, 127) as u8),
+            Param::Expression => events.control(tick, SETTING, channel, 11, volumes.to_midi(value)),
             Param::ModDepth if is_wide(&project.driver, param) => {
                 let value = value.clamp(0, 255) as u8;
                 events.control(tick, SETTING, channel, 1, value >> 1);
                 events.control(tick, SETTING, channel, 33, (value & 1) << 6);
+            }
+            Param::ModDepth | Param::ModRange if style == Style::Standard => {
+                let depth = track.value_at(Param::ModDepth, tick).unwrap_or(0);
+                let range = track.value_at(Param::ModRange, tick).unwrap_or(1);
+                events.control(tick, SETTING, channel, 1, (depth * range).clamp(0, 127) as u8);
             }
             Param::ModDepth => events.control(tick, SETTING, channel, 1, value.clamp(0, 127) as u8),
             Param::PitchBend => {
@@ -315,6 +345,7 @@ struct Ours {
     same_driver: bool,
     same_game: bool,
     style: Style,
+    volume: u8,
 }
 
 impl Ours {
@@ -325,6 +356,10 @@ impl Ours {
             same_driver: has("driver", &project.driver.id),
             same_game: has("game", game(project)),
             style: if has("style", "exact") { Style::Exact } else { Style::Standard },
+            volume: fields
+                .split_whitespace()
+                .find_map(|f| f.strip_prefix("volume=")?.parse().ok())
+                .map_or(127, |v: u8| v.min(127)),
         })
     }
 }
@@ -480,6 +515,8 @@ pub fn import(
         tracks,
         bank,
         reverb: None,
+        // Otherwise it's already in the tracks' own volumes.
+        volume: ours.filter(|o| o.style == Style::Exact).map_or(127, |o| o.volume),
         priority: 0,
         origin: None,
     };
@@ -686,6 +723,10 @@ impl Reader<'_> {
             }
             39 if self.private && is_wide(&self.project.driver, Param::Volume) => {
                 channel.set(Param::Volume, tick, (channel.volume as i32) << 1 | i32::from(value >> 6));
+            }
+            11 if self.project.driver.param(Param::Expression).is_some() => {
+                let expression = self.volumes.to_game(value.into());
+                channel.set(Param::Expression, tick, expression);
             }
             7 | 11 => {
                 *(if controller == 7 { &mut channel.volume } else { &mut channel.expression }) = value.into();

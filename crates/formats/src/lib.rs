@@ -1,10 +1,11 @@
 //! ROM loading and sound driver support.
 //!
-//! A *system* (such as the GBA) says how to read a file; a *driver* says how its music is
+//! A *system* (GBA, DS) says how to read a file; a *driver* says how its music is
 //! stored. They are separate because one console's games use many drivers. To add
 //! a driver, implement [`SoundDriver`] and list it in [`drivers`].
 
 pub mod gba;
+pub mod nds;
 mod parsed;
 pub mod rom;
 mod sha1;
@@ -48,7 +49,7 @@ pub trait SoundDriver: Sync {
 }
 
 pub fn drivers() -> &'static [&'static dyn SoundDriver] {
-    &[&gba::mp2k::Mp2k]
+    &[&gba::mp2k::Mp2k, &nds::sdat::Sdat]
 }
 
 /// Finds the driver most likely to be in use.

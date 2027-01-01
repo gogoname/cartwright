@@ -41,6 +41,7 @@ fn project() -> Project {
         tracks: vec![track],
         bank: Some(BankId(0)),
         reverb: Some(50),
+        volume: 90,
         priority: 1,
         origin: Some(SongOrigin { index: 1, address: 0x1234, player: 0 }),
     };

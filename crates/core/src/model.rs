@@ -85,6 +85,26 @@ pub enum Param {
     EchoVolume,
     EchoLength,
     Priority,
+    /// A second volume, for swells within a part.
+    Expression,
+    /// Volume of the whole song, from any track.
+    MasterVolume,
+    /// Multiplies the vibrato depth.
+    ModRange,
+    /// Notes begin this many 1/64 semitones away and slide to their key.
+    Sweep,
+    /// 1 slides each note from the one before.
+    Portamento,
+    /// Replaces the key the next slide starts from.
+    PortamentoKey,
+    PortamentoTime,
+    /// 1 joins notes that touch into one, without a new attack.
+    Legato,
+    /// These replace the instrument's own envelope. -1 leaves it alone.
+    Attack,
+    Decay,
+    Sustain,
+    Release,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +128,9 @@ pub struct Song {
     pub bank: Option<BankId>,
     /// 0 to 127. `None` uses the driver's default.
     pub reverb: Option<u8>,
+    /// 0 to 127, for the song as a whole.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
     pub priority: u8,
     pub origin: Option<SongOrigin>,
 }
@@ -266,6 +289,10 @@ pub struct Sample {
     pub address: Option<u32>,
     #[serde(skip, default = "empty_pcm")]
     pub pcm: Arc<[i16]>,
+}
+
+fn full_volume() -> u8 {
+    127
 }
 
 fn empty_pcm() -> Arc<[i16]> {

@@ -66,3 +66,29 @@ fn zelda_minish_cap() {
     assert_eq!(project.warnings, Vec::<String>::new());
     assert_notes_resolve(&project);
 }
+
+#[test]
+fn mario_kart_ds() {
+    let Some(project) = extract("AMCE") else { return };
+    // The game's 76 songs, then five groups of effects.
+    assert_eq!(project.songs.range(..SongId(10_000)).count(), 76);
+    assert_eq!(project.songs.len(), 76 + 1156);
+    let music = project.songs.values().filter(|s| s.category == Category::Music).count();
+    assert_eq!(music, 76);
+    // The game itself asks for a few instruments that don't exist. All else is read.
+    let unexpected = |w: &&String| !w.contains("doesn't exist") && !w.contains("one version of each");
+    assert_eq!(project.warnings.iter().filter(unexpected).count(), 0, "{:?}", project.warnings);
+}
+
+#[test]
+fn pokemon_platinum() {
+    let Some(project) = extract("CPUE") else { return };
+    // The ROM also has the previous game's archive, with 829.
+    assert_eq!(project.songs.len(), 1013);
+    let named = |name: &str| project.songs.values().find(|s| s.name == name).unwrap();
+    let town = named("SEQ_TOWN04_D");
+    assert_eq!((town.category, town.loops()), (Category::Music, true));
+    assert_eq!(named("SEQ_PV001").category, Category::SoundEffect);
+    let unexpected = |w: &&String| !w.contains("doesn't exist") && !w.contains("one version of each");
+    assert_eq!(project.warnings.iter().filter(unexpected).count(), 0, "{:?}", project.warnings);
+}

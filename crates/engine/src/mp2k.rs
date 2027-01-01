@@ -161,6 +161,8 @@ impl TrackState {
             Param::EchoVolume => self.echo_volume = value,
             Param::EchoLength => self.echo_length = value,
             Param::Priority => self.priority = value,
+            // This driver has no such settings.
+            _ => {}
         }
     }
 

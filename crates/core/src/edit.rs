@@ -193,6 +193,7 @@ impl Song {
             tracks: vec![track],
             bank: None,
             reverb: None,
+            volume: 127,
             priority: 0,
             origin: None,
         }
