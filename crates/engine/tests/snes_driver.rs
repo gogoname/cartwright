@@ -5,6 +5,7 @@ mod spc700;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cartwright_core::{Project, Song, SongId, Track};
 use cartwright_engine::snes::{Trace, trace};
@@ -243,11 +244,17 @@ fn plays_like_the_real_driver() {
                 };
                 let songs: Vec<_> =
                     project.songs.keys().copied().filter(|id| only.is_none_or(|only| id.0 == only)).collect();
-                // Two at a time for each game.
-                let (even, odd): (Vec<_>, Vec<_>) = songs.iter().partition(|id| id.0 % 2 == 0);
+                // Some games have far more songs than others, so each gets many threads.
+                let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+                let next = AtomicUsize::new(0);
                 std::thread::scope(|scope| {
-                    scope.spawn(|| even.into_iter().for_each(check));
-                    odd.into_iter().for_each(check);
+                    for _ in 0..threads {
+                        scope.spawn(|| {
+                            while let Some(id) = songs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                check(*id);
+                            }
+                        });
+                    }
                 });
             });
         }
