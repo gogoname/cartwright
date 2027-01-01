@@ -8,6 +8,16 @@ pub struct SoundBank {
     indices: HashMap<InstrumentId, u32>,
 }
 
+// The synth will play these.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sound {
+    Sample { index: u32, fixed_rate: bool, reverse: bool },
+    Square { duty: u8, sweep: Option<u8> },
+    Wave([u8; 16]),
+    Noise { short: bool },
+}
+
 impl SoundBank {
     pub fn new(project: &Project) -> Self {
         Self { indices: project.instruments.keys().enumerate().map(|(i, id)| (*id, i as u32)).collect() }
