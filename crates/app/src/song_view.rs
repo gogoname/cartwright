@@ -11,10 +11,12 @@ use crate::widgets::{Icon, clock, icon_button, meter, track_color};
 
 const HEADER_WIDTH: f32 = 230.0;
 const ROW_HEIGHT: f32 = 52.0;
+const CONTROLS_HEIGHT: f32 = 24.0;
 const RULER_HEIGHT: f32 = 22.0;
 
 impl App {
     pub fn show_song(&mut self, ui: &mut Ui) {
+        let position = self.position();
         let Some(document) = &self.document else { return };
         let Some((id, song)) = self.song.and_then(|id| Some((id, document.project.songs.get(&id)?))) else {
             ui.centered_and_justified(|ui| ui.weak("Choose a song on the left."));
@@ -52,6 +54,8 @@ impl App {
         ui.horizontal_wrapped(|ui| show_details(ui, &document.project, id, song, &limits, &mut self.edits));
         ui.add_space(4.0);
 
+        self.timeline.set_song(song.end().max(1), song.ticks_per_quarter);
+        self.timeline.follow(position);
         self.show_tracks(ui);
     }
 
@@ -62,9 +66,14 @@ impl App {
         let end = song.end().max(1);
         let tick = self.player.as_ref().map_or(0, |p| p.tick());
 
+        let area = ui.available_rect_before_wrap();
+        zoom_and_scroll(ui, &mut self.timeline, lane_of(area));
+        let size = vec2(ui.available_width(), CONTROLS_HEIGHT);
+        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        show_zoom_controls(ui, &mut self.timeline, row);
         let size = vec2(ui.available_width(), RULER_HEIGHT);
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        let timeline = Timeline::new(end);
+        let timeline = self.timeline;
         draw_ruler(ui, song, lane_of(row), &timeline, end);
         let mut seek = seek_response(ui, lane_of(row), "ruler", &timeline);
 
@@ -266,6 +275,73 @@ fn playing(project: &Project, track: &Track, position: u32) -> String {
     }
 }
 
+fn show_zoom_controls(ui: &mut Ui, timeline: &mut Timeline, row: Rect) {
+    let buttons = Rect::from_min_size(row.min, vec2(HEADER_WIDTH - 8.0, row.height()));
+    let builder = egui::UiBuilder::new().max_rect(buttons.shrink2(vec2(4.0, 0.0))).id_salt("zoom");
+    ui.scope_builder(builder, |ui| {
+        ui.horizontal(|ui| {
+            ui.weak("Zoom");
+            let anchor = timeline.button_anchor();
+            let out = egui::Button::new("-").min_size(vec2(22.0, 0.0));
+            if ui.add_enabled(timeline.zoom > 1.0, out).on_hover_text("Zoom out").clicked() {
+                timeline.zoom_by(1.0 / 1.5, anchor);
+            }
+            let closer = egui::Button::new("+").min_size(vec2(22.0, 0.0));
+            if ui.add_enabled(timeline.zoom < timeline.closest(), closer).on_hover_text("Zoom in").clicked() {
+                timeline.zoom_by(1.5, anchor);
+            }
+            let fit = egui::Button::new("Fit");
+            if ui.add_enabled(timeline.zoom > 1.0, fit).on_hover_text("Show the whole song").clicked() {
+                timeline.zoom_by(0.0, 0.0);
+            }
+        });
+    });
+
+    let lane = lane_of(row);
+    if timeline.zoom <= 1.0 {
+        let hint = "Ctrl+scroll to zoom in.";
+        let color = ui.visuals().weak_text_color();
+        ui.painter().text(lane.left_center(), Align2::LEFT_CENTER, hint, FontId::proportional(11.5), color);
+        return;
+    }
+    let track = Rect::from_center_size(lane.center(), vec2(lane.width(), 12.0));
+    let response = ui.interact(track, ui.scope_id().with("scroll bar"), Sense::click_and_drag());
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let handle = timeline.handle(track);
+        if response.dragged() && !response.drag_started() {
+            timeline.scroll_to(track, handle.center() + response.drag_delta().x);
+        } else if !handle.contains(pointer.x) {
+            timeline.scroll_to(track, pointer.x);
+        }
+    }
+    let handle = timeline.handle(track);
+    // Keep the handle easy to grab however far in the view is.
+    let width = handle.span().max(24.0);
+    let left = handle.center() - width / 2.0;
+    let left = left.clamp(track.left(), track.right() - width);
+    ui.painter().rect_filled(track, 5.0, ui.visuals().extreme_bg_color);
+    let fill = ui.style().interact(&response).bg_fill;
+    let handle = Rect::from_x_y_ranges(left..=left + width, track.y_range());
+    ui.painter().rect_filled(handle, 5.0, fill);
+}
+
+/// Ctrl+scroll or pinch to zoom at the pointer, Shift+scroll to move.
+fn zoom_and_scroll(ui: &Ui, timeline: &mut Timeline, lanes: Rect) {
+    if !ui.rect_contains_pointer(lanes) {
+        return;
+    }
+    let (zoom, scroll, pointer) =
+        ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta().x, i.pointer.hover_pos()));
+    if let Some(pointer) = pointer
+        && zoom != 1.0
+    {
+        timeline.zoom_by(zoom.into(), f64::from((pointer.x - lanes.left()) / lanes.width()));
+    }
+    if scroll != 0.0 {
+        timeline.pan(f64::from(-scroll / lanes.width()));
+    }
+}
+
 /// Click or drag to choose a position; reported on release.
 fn seek_response(ui: &Ui, lane: Rect, salt: impl egui::AsIdSalt, timeline: &Timeline) -> Option<u32> {
     let response = ui.interact(lane, ui.scope_id().with(salt), Sense::click_and_drag());
@@ -275,6 +351,12 @@ fn seek_response(ui: &Ui, lane: Rect, salt: impl egui::AsIdSalt, timeline: &Time
     ui.painter().vline(x, lane.y_range(), stroke);
     let chosen = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
     chosen.then(|| timeline.tick(lane, x))
+}
+
+/// Ticks of every `step` on screen.
+fn marks(timeline: &Timeline, step: u32, end: u32) -> impl Iterator<Item = u32> {
+    let (first, last) = timeline.visible();
+    (first / step..=last / step).map(move |i| i * step).filter(move |tick| *tick < end)
 }
 
 fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
@@ -287,7 +369,7 @@ fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
         painter.text(at, Align2::LEFT_BOTTOM, text, FontId::proportional(11.0), color);
     };
     if timeline.pixels(lane, beat) >= 14.0 {
-        for tick in (0..end).step_by(beat as usize) {
+        for tick in marks(timeline, beat, end) {
             painter.vline(
                 timeline.x(lane, tick),
                 lane.bottom() - 3.0..=lane.bottom(),
@@ -303,7 +385,7 @@ fn draw_ruler(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
     while timeline.pixels(lane, bar * every) < 45.0 {
         every *= 2;
     }
-    for tick in (0..end).step_by((bar * every) as usize) {
+    for tick in marks(timeline, bar * every, end) {
         painter.vline(timeline.x(lane, tick), lane.bottom() - 6.0..=lane.bottom(), Stroke::new(1.0, color));
         label(tick, (tick / bar + 1).to_string());
     }
@@ -316,7 +398,7 @@ fn draw_grid(ui: &Ui, song: &Song, lane: Rect, timeline: &Timeline, end: u32) {
     let color = ui.visuals().weak_text_color();
     for (step, strength) in [(beat, 0.12), (beat * 4, 0.3)] {
         if timeline.pixels(lane, step) >= 24.0 {
-            for tick in (0..end).step_by(step as usize) {
+            for tick in marks(timeline, step, end) {
                 let stroke = Stroke::new(1.0, color.gamma_multiply(strength));
                 painter.vline(timeline.x(lane, tick), lane.y_range(), stroke);
             }
@@ -349,7 +431,8 @@ fn draw_track(
     let middle = f32::from(low) + f32::from(high - low) / 2.0;
     let inner = lane.shrink2(vec2(0.0, 4.0));
     let height = (inner.height() / span).max(2.0);
-    for note in &track.notes {
+    let (first, last) = timeline.visible();
+    for note in track.notes.iter().filter(|n| n.start <= last && n.start + n.length >= first) {
         let y = inner.center().y - (f32::from(note.key) - middle) / span * inner.height();
         let left = timeline.x(lane, note.start);
         let right = timeline.x(lane, note.start + note.length).max(left + 1.5);

@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichTe
 use crate::browser::Browser;
 use crate::document::{Document, Loading};
 use crate::instrument_view::Playing;
+use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -73,6 +74,7 @@ pub struct App {
     pub soloed: u32,
     pub wants_play: bool,
     pub playing: Playing,
+    pub timeline: Timeline,
     /// Last key tried on an instrument, which decides the sound shown.
     pub last_key: u8,
     /// The song was edited since it was loaded, so before starting again the player
@@ -123,6 +125,7 @@ impl App {
             soloed: 0,
             wants_play: false,
             playing: Playing::default(),
+            timeline: Timeline::default(),
             last_key: 60,
             stale: false,
             starting: false,
@@ -273,6 +276,7 @@ impl App {
         }
         self.song = Some(id);
         (self.muted, self.soloed) = (0, 0);
+        self.timeline = Timeline::default();
         self.release_keys();
         self.update_mutes();
         self.load_song(0);
@@ -362,7 +366,10 @@ impl App {
                 }
                 self.set_playing(!self.wants_play);
             }
-            Action::Seek(tick) => self.load_song(tick.into()),
+            Action::Seek(tick) => {
+                self.timeline.resume_following();
+                self.load_song(tick.into());
+            }
             Action::Reload => {
                 let tick = self.player.as_ref().map_or(0, |p| p.tick());
                 self.release_keys();
@@ -817,5 +824,23 @@ mod tests {
         window.settle();
         assert!(window.shows("That didn't work"));
         assert!(window.app.document.is_some(), "a failed open keeps the current project");
+    }
+
+    #[test]
+    fn zooming_the_timeline() {
+        let mut window = Window::new();
+        let lane = Pos2::new(900.0, 190.0);
+        window.frame(vec![Event::PointerMoved(lane)]);
+        window.frame(vec![Event::Zoom(3.0)]);
+        window.settle();
+        assert!(window.app.timeline.zoom > 2.5, "{}", window.app.timeline.zoom);
+        assert!(window.app.timeline.visible().0 > 0, "zooms around the pointer");
+        window.click("Fit");
+        assert_eq!(window.app.timeline.zoom, 1.0);
+        window.click("+");
+        assert_eq!(window.app.timeline.zoom, 1.5);
+        window.app.actions.push(Action::SelectSong(SongId(1)));
+        window.settle();
+        assert_eq!(window.app.timeline.zoom, 1.0, "each song starts fitted");
     }
 }
