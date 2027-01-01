@@ -30,12 +30,13 @@ impl Tuning {
         Self { coarse: self.coarse.wrapping_add(by), ..self }
     }
 
-    /// The driver's own sum, with a slip of its own in the `fine` part.
-    pub fn pitch(self, base: u16, octave: u8) -> u16 {
+    /// The driver's own sum, with a slip of its own in the `fine` part. The driver only
+    /// keeps the low 16 bits.
+    pub fn pitch(self, base: u16, octave: u8) -> u32 {
         let part = (u32::from(base) * u32::from(self.coarse)) >> 8;
         let part = part + (((part >> 8) * u32::from(self.fine)) >> 8);
         let pitch = if self.coarse < 0x80 { part + u32::from(base) } else { part };
-        (if octave > 4 { pitch << (octave - 4).min(16) } else { pitch >> (4 - octave) }) as u16
+        if octave > 4 { pitch << (octave - 4).min(16) } else { pitch >> (4 - octave) }
     }
 
     /// How much faster this makes a sample, as the driver really plays it.

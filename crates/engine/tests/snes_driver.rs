@@ -234,10 +234,9 @@ fn plays_like_the_real_driver() {
                         // This one in Super Metroid changes its volume under held notes,
                         // which the driver only notices at the next ones.
                         ("nspc", 2005) => 0.06,
-                        // Sound effects in Final Fantasy III. Most sway or rise without
-                        // ever repeating, so they can't match once ours loop. The fourth
-                        // bends past the chip's highest pitch.
-                        ("square", 30 | 57 | 64 | 60 | 73) => 0.5,
+                        // Sound effects in Final Fantasy III, which sway or rise without
+                        // ever repeating, so they can't match once ours loop.
+                        ("square", 30 | 57 | 64 | 73) => 0.5,
                         _ => 0.01,
                     };
                     assert!(score.far as f64 <= share * score.values as f64, "song {}: {score:?}", id.0);

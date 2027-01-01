@@ -15,6 +15,8 @@ pub(super) const TICKS_PER_QUARTER: u16 = 48;
 pub(super) const FRAME_RATE: f64 = 8000.0 / 39.0;
 /// Semitones at the ends of the pitch bend lane, which has 256 steps for each.
 pub(super) const BEND_RANGE: i32 = 32;
+/// For notes that slide further than that.
+const FAR_BEND_RANGE: i32 = 127;
 pub(super) const MAX_BEND: i32 = BEND_RANGE * 256 - 1;
 /// Instruments from here on play noise instead of their samples. The chip's speed
 /// setting is in the bits above the instrument's number.
@@ -32,8 +34,6 @@ pub(crate) const ARGUMENTS: [u8; 60] = [
     1, 2, 1, 2, 2, 3, 0, 3, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0,
     0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 2, 1, 2, 1, 3, 2, 2, 2, 0, 0, 0, 2, 0, 0, 0,
 ];
-/// The chip ignores the bits above these.
-const CHIP_PITCH: i32 = 0x3FFF;
 const MAX_TICKS: u32 = 200_000;
 const MAX_COMMANDS: usize = 10_000;
 /// Times round a loop to wait for it to sound the same twice.
@@ -71,6 +71,11 @@ pub(super) struct Tables {
 impl Tables {
     /// The chip's pitch, for a key counted from the lowest the driver can play.
     fn pitch(&self, key: u8, program: u16, detune: u8) -> u16 {
+        self.full_pitch(key, program, detune) as u16
+    }
+
+    /// The same before the driver cuts it down to 16 bits.
+    fn full_pitch(&self, key: u8, program: u16, detune: u8) -> u32 {
         let tuning = self.tunings.get(&program).copied().unwrap_or_default();
         tuning.detuned(detune).pitch(self.pitches[usize::from(key % 12)], key / 12)
     }
@@ -201,7 +206,11 @@ struct Voice {
 
     key: u8,
     /// The pitch of the key we write for the note, and the driver's own in 1/256.
-    written: u16,
+    written: u32,
+    /// The bits of the pitch that matter.
+    pitch_mask: i32,
+    /// Semitones at the ends of the note's pitch bend.
+    bend_range: i32,
     pitch: i32,
     pitch_step: i32,
     pitch_left: u32,
@@ -391,21 +400,27 @@ impl Voice {
         // The driver counts from 10 semitones up.
         self.key = whole.wrapping_sub(LOWEST_KEY);
         self.pitch = i32::from(tables.pitch(self.key, self.program, self.detune)) << 8;
-        let key = if (LOWEST_KEY..128).contains(&whole) && self.pitch >> 8 <= CHIP_PITCH {
-            self.key
-        } else {
-            // Sound effects use keys so high that their pitch starts over from 0.
-            let heard = f64::from(self.heard());
-            let apart = |key: &u8| {
-                let pitch = tables.pitch(*key, self.program, self.detune);
-                (f64::from(pitch.max(1)) / heard).log2().abs()
+        let full = |key: u8, detune| tables.full_pitch(key, self.program, detune).max(1);
+        // The chip only takes 14 bits of the pitch, but that's after adding the vibrato.
+        self.pitch_mask = if self.vibrato.depth > 0 { 0xFFFF } else { 0x3FFF };
+        let from = f64::from(self.heard());
+        let to = tables.pitch(self.key.wrapping_add(self.slide.0), self.program, self.detune);
+        let wraps = (self.pitch >> 8).max(to.into()) > self.pitch_mask;
+        let semitones = (f64::from(to.max(1)) / from).log2().abs() * 12.0;
+        let far = self.slide.0 != 0 && (wraps || semitones > f64::from(BEND_RANGE - 1));
+        let key =
+            if (LOWEST_KEY..128).contains(&whole) && full(self.key, self.detune) <= self.pitch_mask as u32 {
+                self.key
+            } else {
+                // Sound effects use keys so high that their pitch starts over from 0.
+                let apart = |key: &u8| (f64::from(full(*key, self.detune)) / from).log2().abs();
+                (0..128 - LOWEST_KEY).min_by(|a, b| apart(a).total_cmp(&apart(b))).unwrap_or(0)
             };
-            (0..128 - LOWEST_KEY).min_by(|a, b| apart(a).total_cmp(&apart(b))).unwrap_or(0)
-        };
-        let plain = tables.pitch(key, self.program, 0).max(1);
-        self.written = tables.pitch(key, self.program, self.detune).max(1);
-        let apart = (f64::from(self.written) / f64::from(plain)).log2() * 12.0 * 128.0;
+        let (plain, written) = (full(key, 0), full(key, self.detune));
+        let apart = (f64::from(written) / f64::from(plain)).log2() * 12.0 * 128.0;
         self.tune = (apart.round() as i32).clamp(-128, 127);
+        self.written = written;
+        self.bend_range = if far { FAR_BEND_RANGE } else { BEND_RANGE };
         (self.pitch_step, self.pitch_left) = (0, 0);
         self.joined = self.slur && !self.roll && self.joining && touching;
         self.joining |= self.slur && !self.roll;
@@ -419,9 +434,9 @@ impl Voice {
         });
     }
 
-    /// The pitch now, as the chip takes it.
+    /// The pitch now, for dividing by.
     fn heard(&self) -> i32 {
-        (self.pitch >> 8 & CHIP_PITCH).max(1)
+        (self.pitch >> 8 & self.pitch_mask).max(1)
     }
 
     fn begin_slide(&mut self, tables: &Tables) {
@@ -652,11 +667,15 @@ impl Voice {
     fn write_down(&mut self, tick: u32, shared: &Shared) {
         let pan = (self.pan.now() + (self.sway.offset >> 8)).clamp(0, 255) / 2 - 64;
         let bend = (f64::from(self.heard()) / f64::from(self.written.max(1))).log2() * 12.0;
-        let bend = self.open.map(|_| ((bend * 256.0).round() as i32).clamp(-MAX_BEND - 1, MAX_BEND));
+        let bend = self.open.map(|_| {
+            ((bend * f64::from(256 * BEND_RANGE) / f64::from(self.bend_range.max(1))).round() as i32)
+                .clamp(-MAX_BEND - 1, MAX_BEND)
+        });
         let wave = |wave: Wave, value: i32| (wave.depth > 0).then_some(value);
         let settings = [
             (Param::Volume, Some(self.volume.now())),
             (Param::Pan, Some(pan)),
+            (Param::BendRange, self.open.map(|_| self.bend_range)),
             (Param::PitchBend, bend),
             (Param::Tune, self.open.map(|_| self.tune)),
             (Param::ModDepth, Some(self.vibrato.size())),

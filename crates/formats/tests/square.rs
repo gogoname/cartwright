@@ -101,6 +101,16 @@ fn settings_slide() {
 }
 
 #[test]
+fn slides_can_go_far() {
+    // Four octaves up, then an ordinary note.
+    let song = song(&[&[0xD6, 3, 0xC8, 7, 48, C, C, 0xEB]]);
+    let track = &song.tracks[0];
+    assert_eq!(points(track, Param::BendRange), [(0, 127), (24, 32)]);
+    let semitones = track.value_at(Param::PitchBend, 20).unwrap() * 127 / 32;
+    assert!((semitones - 48 * 256).abs() < 8, "{semitones}");
+}
+
+#[test]
 fn instruments_come_from_the_song_the_driver_and_noise() {
     let voice = [0xD6, 5, 0xDC, 0x20, 0xDD, 3, C, 0xDC, 0, C, 0xDC, 0x20, 0xCF, 9, 0xD0, C, 0xEB];
     let project = extract(&[&voice], BASE);
