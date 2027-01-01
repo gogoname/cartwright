@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use cartwright_core::*;
-use cartwright_engine::{Mode, Sequence, SoundBank, Synth};
+use cartwright_engine::{Mode, RenderOptions, Sequence, SoundBank, Synth, render};
 use cartwright_formats::testrom::{TestRom, voice};
 use cartwright_formats::{RomImage, detect};
 
@@ -114,6 +114,23 @@ fn faithful_mode_limits_voices() {
     };
     assert_eq!(voices(Mode::Faithful), 2);
     assert_eq!(voices(Mode::Clean), 4);
+}
+
+#[test]
+fn songs_end_and_loops_fade() {
+    let mut project = project(&held(1, 60));
+    let bank = Arc::new(SoundBank::new(&project));
+    let options = RenderOptions { loops: 3, fade_seconds: 1.0, ..Default::default() };
+    let length = |project: &Project| {
+        let audio = render(project, &bank, &project.songs[&SongId(0)], &options);
+        assert!(audio.last().unwrap()[0].abs() < 1e-3);
+        audio.len() as f64 / f64::from(RATE)
+    };
+    // 192 ticks at one per frame, then a second for the tail.
+    assert!((length(&project) - (192.0 / 59.7275 + 1.0)).abs() < 0.1);
+    let song = project.songs.get_mut(&SongId(0)).unwrap();
+    song.tracks[0].loop_range = Some(LoopRange { start: 96, end: 192 });
+    assert!((length(&project) - (384.0 / 59.7275 + 1.0)).abs() < 0.1);
 }
 
 #[test]

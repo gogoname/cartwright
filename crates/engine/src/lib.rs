@@ -5,11 +5,13 @@ mod mp2k;
 mod pcm;
 /// Facts about the Game Boy-style sound chip.
 pub mod psg;
+mod render;
 mod sequence;
 mod sequencer;
 mod synth;
 
 pub use bank::SoundBank;
+pub use render::{RenderOptions, render};
 pub use sequence::Sequence;
 pub use synth::Synth;
 

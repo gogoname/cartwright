@@ -119,4 +119,19 @@ impl Sequence {
             ticks_per_quarter: song.ticks_per_quarter.max(1),
         }
     }
+
+    pub fn has_loop(&self) -> bool {
+        self.tracks.iter().any(|t| t.loop_range.is_some())
+    }
+
+    /// Tick by which every track has ended or played its loop `loops` times.
+    pub(crate) fn end_after(&self, loops: u32) -> u64 {
+        let end = |track: &TrackEvents| match track.loop_range {
+            Some(range) => {
+                u64::from(range.start) + u64::from(range.end - range.start) * u64::from(loops.max(1))
+            }
+            None => u64::from(track.end),
+        };
+        self.tracks.iter().map(end).max().unwrap_or(0)
+    }
 }
