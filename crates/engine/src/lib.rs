@@ -1,8 +1,11 @@
 //! Plays songs the way the original console would.
 
 mod bank;
+mod behaviour;
 mod live;
 mod mp2k;
+/// Facts about the DS sound driver.
+pub mod nitro;
 mod pcm;
 /// Facts about the Game Boy-style sound chip.
 pub mod psg;
@@ -12,6 +15,7 @@ mod sequencer;
 mod synth;
 
 pub use bank::SoundBank;
+pub use behaviour::Behaviour;
 pub use live::{METERS, Player};
 pub use render::{RenderOptions, render};
 pub use sequence::Sequence;

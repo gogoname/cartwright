@@ -5,6 +5,8 @@ use std::f64::consts::TAU;
 
 use anyhow::{Result, bail};
 use cartwright_core::{DriverProfile, Envelope, InstrumentId, Project, SampleId, Source, Zone};
+use cartwright_engine::Behaviour;
+use cartwright_engine::nitro::shape;
 use cartwright_engine::psg::{DUTY, chip_level, clock_noise, length_seconds, noise_rate};
 
 use crate::{Style, Volumes, preset};
@@ -38,15 +40,15 @@ const LOOP_MARGIN: usize = 8;
 const GAP: usize = 46;
 /// Envelopes in this format fall by this many decibels over their stated time.
 const FULL_FALL: f64 = 100.0;
-/// Cents of vibrato when the mod wheel is at its highest. It means more here than in
-/// the format's own default, which this replaces.
-const DEEPEST_VIBRATO: f64 = 127.0 / 16.0 * 100.0;
 /// Highest frequency put into chip sounds.
 const BRIGHTEST: f64 = 18_000.0;
 /// Of 15. Tracks rarely play chip channels near their loudest.
 const TYPICAL_CHIP_VOLUME: u32 = 6;
 /// Chip envelopes move at this many steps a second.
 const CHIP_CLOCK: f64 = 64.0;
+
+/// Noise is stored with each value held for this many samples.
+const HISS_HOLD: usize = 8;
 
 /// A stored sample and how to play it.
 #[derive(Clone, Copy)]
@@ -81,6 +83,7 @@ enum Key {
         short: bool,
         held: bool,
     },
+    Hiss,
 }
 
 struct Builder<'a> {
@@ -150,14 +153,14 @@ impl Builder<'_> {
     /// One zone of ours may need several, as chip sounds are stored per octave.
     fn zone(&mut self, zone: &Zone) -> Vec<Generators> {
         let driver = &self.project.driver;
-        let volumes = Volumes::new(Style::Standard);
+        let volumes = Volumes::new(Style::Standard, driver);
         let velocity = |v: u8| volumes.to_midi(v.into());
         let mut common: Generators = Vec::new();
         if let Some(pan) = zone.pan {
             common.push((PAN, signed(f64::from(pan) / 64.0 * 500.0)));
         }
         let speed = driver.param(cartwright_core::Param::LfoSpeed).map_or(22, |s| s.default);
-        let hertz = f64::from(speed) * driver.frame_rate / 256.0;
+        let hertz = f64::from(speed) * Behaviour::of(driver).vibrato_hertz;
         common.push((LFO_FREQUENCY, signed(1200.0 * (hertz.max(0.1) / 8.176).log2())));
         let wave = matches!(zone.source, Source::Wave { .. });
         envelope(&mut common, zone, driver, wave);
@@ -167,6 +170,11 @@ impl Builder<'_> {
         let (low, high) = (zone.key_low, zone.key_high.min(127));
         match &zone.source {
             Source::Sample { sample, fixed_rate, reverse } => {
+                if matches!(zone.envelope, Envelope::Nitro { .. }) {
+                    // Chip sounds are as loud as samples here, but are stored at half
+                    // level to leave room.
+                    common.push((INITIAL_ATTENUATION, 60));
+                }
                 let Some(stored) = self.pcm(*sample, *reverse) else { return Vec::new() };
                 let root = zone.root_key.unwrap_or(self.project.samples[sample].root_key);
                 let extra = if *fixed_rate {
@@ -179,8 +187,23 @@ impl Builder<'_> {
                 };
                 parts.push((low, high, extra, stored));
             }
-            // Not played yet.
-            Source::Pulse { .. } => {}
+            Source::Pulse { eighths } => {
+                let start = 32 - usize::from((*eighths).min(7)) * 4;
+                let steps = std::array::from_fn(|i| if i >= start { 15 } else { 0 });
+                for root in (0..128u8).step_by(12) {
+                    let (first, last) = (low.max(root), high.min(root + 11));
+                    if first <= last {
+                        let hertz = |key: u8| shape::chip_rate(key.into()) / 8.0;
+                        // Numbered apart from the other chips' octaves.
+                        let stored = self.cycle(steps, 100 + root / 12, hertz(root), hertz(root + 11));
+                        parts.push((first, last, vec![(ROOT_KEY, root.into())], stored));
+                    }
+                }
+            }
+            Source::Noise { .. } if matches!(zone.envelope, Envelope::Nitro { .. }) => {
+                let stored = self.hiss();
+                parts.push((low, high, vec![(ROOT_KEY, 60)], stored));
+            }
             Source::Square { duty, .. } => {
                 let bits = DUTY[usize::from(duty & 3)];
                 let steps = std::array::from_fn(|i| if bits >> (i / 4) & 1 != 0 { 15 } else { 0 });
@@ -323,6 +346,21 @@ impl Builder<'_> {
         32767.0 * chip_level(master.max(1.0)).min(0.75)
     }
 
+    /// Noise that follows the keyboard. Steps are held, to keep their edges sharp.
+    fn hiss(&mut self) -> Stored {
+        if let Some(stored) = self.stored.get(&Key::Hiss) {
+            return *stored;
+        }
+        let level = self.chip_scale() as i16;
+        let mut register = 0x7FFF;
+        let mut data = Vec::with_capacity(32_767 * HISS_HOLD);
+        for _ in 0..32_767 {
+            data.extend(std::iter::repeat_n(if register & 1 == 0 { level } else { -level }, HISS_HOLD));
+            register = clock_noise(register, false);
+        }
+        self.store(Key::Hiss, "Noise", data, Some(0), shape::chip_rate(60.0) * HISS_HOLD as f64)
+    }
+
     fn noise(&mut self, key: u8, short: bool) -> (Generators, Stored) {
         let steps_per_second = noise_rate(key.into());
         // Slow noise is stored with each step held, to keep its edges sharp.
@@ -440,6 +478,9 @@ impl Builder<'_> {
 
         let (mut inst, mut ibag, mut imod, mut igen) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut bags, mut generators) = (0, 0);
+        // Vibrato depth: a full mod wheel means more on this console than the
+        // format's own default, which this replaces.
+        let deepest = Behaviour::of(&self.project.driver).vibrato_cents;
         for (i, (title, zones)) in instruments.iter().enumerate() {
             name(&mut inst, title);
             word(&mut inst, bags)?;
@@ -447,7 +488,7 @@ impl Builder<'_> {
             word(&mut ibag, generators)?;
             word(&mut ibag, i)?;
             bags += 1;
-            for value in [0x0081, VIBRATO_TO_PITCH, signed(DEEPEST_VIBRATO), 0, 0] {
+            for value in [0x0081, VIBRATO_TO_PITCH, signed(deepest), 0, 0] {
                 imod.extend(value.to_le_bytes());
             }
             // What all its zones share is written once, or big drum kits would soon
@@ -547,7 +588,14 @@ fn envelope(out: &mut Generators, zone: &Zone, driver: &DriverProfile, wave: boo
             out.push((SUSTAIN, centibels(f64::from(sustain) / 255.0)));
             out.push((RELEASE, time(fall(release))));
         }
-        Envelope::Nitro { .. } => {}
+        Envelope::Nitro { attack, decay, sustain, release } => {
+            let fall = |value: u8| FULL_FALL / shape::fall_rate(value, driver.frame_rate);
+            // The rise is fast at first and then slow, so match where it's halfway.
+            out.push((ATTACK, time(2.0 * shape::attack_seconds(attack, driver.frame_rate))));
+            out.push((DECAY, time(if sustain == 127 { 0.0 } else { fall(decay) })));
+            out.push((SUSTAIN, signed((shape::depth(sustain) * 10.0).min(1000.0))));
+            out.push((RELEASE, time(if release == 255 { 100.0 } else { fall(release) })));
+        }
         Envelope::Psg { attack, decay, sustain, release } => {
             // Chip volumes move in even steps instead, so quiet notes reach silence
             // sooner. This is right for a typical note.

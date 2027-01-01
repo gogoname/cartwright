@@ -13,6 +13,7 @@ pub struct Sequence {
     pub(crate) defaults: Vec<ParamSpec>,
     pub(crate) reverb: u8,
     pub(crate) priority: u8,
+    pub(crate) volume: u8,
     pub(crate) ticks_per_quarter: u16,
 }
 
@@ -116,6 +117,7 @@ impl Sequence {
             defaults: project.driver.params.clone(),
             reverb: song.reverb.unwrap_or(project.driver.default_reverb),
             priority: song.priority,
+            volume: song.volume,
             ticks_per_quarter: song.ticks_per_quarter.max(1),
         }
     }
@@ -130,6 +132,7 @@ impl Sequence {
             defaults: driver.params.clone(),
             reverb: 0,
             priority: 0,
+            volume: 127,
             ticks_per_quarter: 24,
         }
     }

@@ -1,6 +1,7 @@
 //! The selected song: its details, mixer and an overview of every track.
 
 use cartwright_core::{Category, Project, Song, SongId, Track};
+use cartwright_engine::Behaviour;
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2,
     vec2,
@@ -285,11 +286,20 @@ fn show_details(
     }
 
     ui.add_space(6.0);
+    let behaviour = Behaviour::of(&project.driver);
     let style = |d: egui::DragValue<'static>| d.range(0..=127).max_decimals(0);
-    ui.weak("Reverb");
-    let reverb = song.reverb.unwrap_or(project.driver.default_reverb);
-    if let Some(reverb) = number(ui, "reverb", reverb.into(), 0.5, style) {
-        edits.push(edit_song(id, "Change reverb", move |song| song.reverb = Some(reverb as u8)));
+    if behaviour.reverb {
+        ui.weak("Reverb");
+        let reverb = song.reverb.unwrap_or(project.driver.default_reverb);
+        if let Some(reverb) = number(ui, "reverb", reverb.into(), 0.5, style) {
+            edits.push(edit_song(id, "Change reverb", move |song| song.reverb = Some(reverb as u8)));
+        }
+    }
+    if behaviour.song_volume {
+        ui.weak("Volume");
+        if let Some(volume) = number(ui, "volume", song.volume.into(), 0.5, style) {
+            edits.push(edit_song(id, "Change song volume", move |song| song.volume = volume as u8));
+        }
     }
 
     if !limits.is_empty() {

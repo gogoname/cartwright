@@ -5,7 +5,8 @@ pub mod midi;
 pub mod sf2;
 
 pub use batch::{Export, Instruments, Outcome, Progress, WavOptions};
-use cartwright_core::InstrumentId;
+use cartwright_core::{DriverProfile, InstrumentId};
+use cartwright_engine::Behaviour;
 
 /// How songs are written to MIDI.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,8 +28,8 @@ struct Volumes {
 }
 
 impl Volumes {
-    fn new(style: Style) -> Self {
-        Self { convert: style == Style::Standard }
+    fn new(style: Style, driver: &DriverProfile) -> Self {
+        Self { convert: style == Style::Standard && !Behaviour::of(driver).curved_volume }
     }
 
     fn to_midi(self, value: i32) -> u8 {

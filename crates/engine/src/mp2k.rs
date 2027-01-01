@@ -620,6 +620,7 @@ impl Console for Mp2k {
             Sound::Square { sweep: None, .. } => 1,
             Sound::Wave(_) => 2,
             Sound::Noise { .. } => 3,
+            Sound::Pulse { .. } => return,
         };
         let current = &self.psg[channel].common;
         let taken = current.active()

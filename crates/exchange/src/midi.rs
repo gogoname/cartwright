@@ -233,7 +233,7 @@ fn export_track<'a>(
     channel: u8,
     style: Style,
 ) -> Events<'a> {
-    let volumes = Volumes::new(style);
+    let volumes = Volumes::new(style, &project.driver);
     let (lowest, bends) = bends(&project.driver);
     // Order on one tick: endings, settings, then notes with their instruments.
     const OFF: u8 = 1;
@@ -399,7 +399,7 @@ pub fn import(
     let ours = texts.filter_map(|text| Ours::parse(&text, project)).next();
     let mut reader = Reader {
         project,
-        volumes: Volumes::new(ours.as_ref().map_or(Style::Standard, |o| o.style)),
+        volumes: Volumes::new(ours.as_ref().map_or(Style::Standard, |o| o.style), driver),
         private: ours.as_ref().is_some_and(|o| o.same_driver),
         exact: ours.as_ref().is_some_and(|o| o.same_game),
         bank,
@@ -628,7 +628,7 @@ impl Channel {
         }
         track.end = track.end.max(end);
         self.automation.entry(Param::Volume).or_default().entry(0).or_insert_with(|| {
-            let volume = Volumes::new(Style::Standard).to_game(100.0);
+            let volume = Volumes::new(Style::Standard, driver).to_game(100.0);
             volume * driver.param(Param::Volume).map_or(127, |s| s.max) / 127
         });
         for (param, lane) in self.automation {

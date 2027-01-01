@@ -28,6 +28,7 @@ pub(crate) struct Voicing {
 pub(crate) enum Sound {
     Sample { index: u32, fixed_rate: bool, reverse: bool },
     Square { duty: u8, sweep: Option<u8> },
+    Pulse { eighths: u8 },
     Wave([u8; 16]),
     Noise { short: bool },
 }
@@ -64,8 +65,7 @@ impl SoundBank {
                             reverse: *reverse,
                         },
                         Source::Square { duty, sweep } => Sound::Square { duty: duty & 3, sweep: *sweep },
-                        // Not played yet.
-                        Source::Pulse { .. } => return None,
+                        Source::Pulse { eighths } => Sound::Pulse { eighths: *eighths },
                         Source::Wave { steps } => Sound::Wave(*steps),
                         Source::Noise { short } => Sound::Noise { short: *short },
                     };

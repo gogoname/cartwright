@@ -6,7 +6,7 @@ use cartwright_core::DriverProfile;
 
 use crate::sequence::{Event, Sequence};
 use crate::sequencer::{MAX_TRACKS, Sequencer};
-use crate::{Mode, SoundBank, mp2k};
+use crate::{Mode, SoundBank, mp2k, nitro};
 
 /// Well below anything audible.
 const FILTER_HERTZ: f64 = 5.0;
@@ -51,7 +51,10 @@ impl Synth {
         mode: Mode,
     ) -> Self {
         let output_rate = f64::from(output_rate.max(8000));
-        let console: Box<dyn Console> = Box::new(mp2k::Mp2k::new(profile, bank, sequence, output_rate, mode));
+        let console: Box<dyn Console> = match profile.id.as_str() {
+            "nitro" => Box::new(nitro::Nitro::new(profile, bank, sequence, output_rate, mode)),
+            _ => Box::new(mp2k::Mp2k::new(profile, bank, sequence, output_rate, mode)),
+        };
         Self {
             console,
             output_rate,

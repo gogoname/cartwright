@@ -149,7 +149,7 @@ impl Oscillator {
                 f32::from(level) / 7.5 - 1.0
             }
             Sound::Noise { .. } => high(self.noise & 1 == 0),
-            Sound::Sample { .. } => 0.0,
+            Sound::Sample { .. } | Sound::Pulse { .. } => 0.0,
         }
     }
 }

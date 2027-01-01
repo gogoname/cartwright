@@ -8,11 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use cartwright_core::*;
 use cartwright_exchange::{Style, midi, sf2};
-use cartwright_formats::{RomImage, System, detect};
+use cartwright_formats::{RomImage, detect};
 use common::*;
-
-/// Consoles whose songs can be played.
-const PLAYED: [System; 1] = [System::Gba];
 
 fn for_each_game(check: impl Fn(&Project) + Sync) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../roms");
@@ -22,9 +19,6 @@ fn for_each_game(check: impl Fn(&Project) + Sync) {
             let check = &check;
             scope.spawn(move || {
                 let Ok(rom) = RomImage::open(&entry.path()) else { return };
-                if !PLAYED.contains(&rom.system) {
-                    return;
-                }
                 // The extractor's own tests check that supported games are recognised.
                 let Some((driver, candidate)) = detect(&rom) else {
                     eprintln!("skipped: {} isn't supported", rom.title);
