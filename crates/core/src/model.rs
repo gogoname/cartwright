@@ -278,6 +278,9 @@ pub struct Zone {
     /// Key at which a sample plays at its own rate, if not the sample's `root_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_key: Option<u8>,
+    /// The sample's rate at the root key, if not the sample's own `rate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
     /// -64 (left) to 63 (right), added to the track's pan.
     pub pan: Option<i8>,
     pub source: Source,
@@ -312,6 +315,10 @@ pub enum Source {
     Noise {
         short: bool,
     },
+    /// The SNES sound chip's noise at one of its 32 speeds, whatever the key.
+    Hiss {
+        speed: u8,
+    },
 }
 
 /// Envelopes keep the driver's own numbers: converting them to milliseconds
@@ -325,6 +332,8 @@ pub enum Envelope {
     Psg { attack: u8, decay: u8, sustain: u8, release: u8 },
     /// Nintendo DS: every stage in decibels, 0 to 127. Release 255 rings to the end.
     Nitro { attack: u8, decay: u8, sustain: u8, release: u8 },
+    /// The SNES sound chip's own registers.
+    Snes { adsr1: u8, adsr2: u8, gain: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -102,7 +102,8 @@ fn durations(project: &Project) -> Vec<(u32, u32)> {
 fn a_link_to_the_past() {
     let Some(project) = extract("THE LEGEND OF ZELDA") else { return };
     assert_eq!(project.warnings, Vec::<String>::new());
-    assert_eq!(project.songs.len(), 33);
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (33, 27, 23));
+    assert_notes_resolve(&project);
     // The game's three sets of songs: for outdoors, dungeons and the ending.
     let first = |low: u32| durations(&project).into_iter().filter(|s| s.0 / 100 == low).count();
     assert_eq!([0, 1, 2].map(first), [15, 3, 15]);
@@ -112,13 +113,16 @@ fn a_link_to_the_past() {
 fn super_mario_world() {
     let Some(project) = extract("SUPER MARIOWORLD") else { return };
     assert_eq!(project.warnings, Vec::<String>::new());
-    assert_eq!(project.songs.len(), 40);
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (40, 29, 19));
+    assert_notes_resolve(&project);
 }
 
 #[test]
 fn super_metroid() {
     let Some(project) = extract("Super Metroid") else { return };
     assert_eq!(project.warnings, Vec::<String>::new());
-    assert_eq!(project.songs.len(), 41);
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (41, 183, 125));
+    // Some songs use instruments of sets that other songs bring along.
     assert!(project.songs.values().all(|song| song.note_count() > 0));
+    assert_notes_resolve(&project);
 }

@@ -4,6 +4,8 @@
 //! holds. Games swap parts of it as they go, for example between levels. Each such
 //! set has its own songs and often its own instruments.
 
+mod bank;
+mod brr;
 mod driver;
 mod sequence;
 
@@ -19,6 +21,7 @@ use super::upload::{self, Memory, Upload};
 use crate::parsed::{self, ParsedTrack};
 use crate::rom::Reader;
 use crate::{Candidate, Progress, RomImage, SoundDriver, System};
+use bank::BankLoader;
 use driver::Driver;
 
 /// Songs are numbered from here in the second set, and so on.
@@ -170,12 +173,29 @@ impl SoundDriver for Nspc {
         let asked = asked.flat_map(|t| t.automation.get(&Param::EchoFilter)).flatten().map(|p| p.value);
         let filters = asked.max().unwrap_or(0) + 1;
 
+        let mut loader = BankLoader::default();
+        let mut banks = Vec::new();
+        for (index, set) in sets.iter().enumerate() {
+            let mine = read.iter().filter(|(i, ..)| *i == index);
+            let tracks = mine.flat_map(|(.., song)| &song.tracks);
+            let kits = tracks.flat_map(|t| &t.programs).map(|p| p.1).filter(|p| *p >= sequence::DRUM_KITS);
+            banks.push(loader.load(index as u32, &set.memory, &set.driver, &kits.collect()));
+        }
+
         let mut warnings = Vec::new();
+        let mut missing = BTreeSet::new();
         let mut songs = BTreeMap::new();
         for (index, number, address, song) in read {
             let id = SongId(index as u32 * SET_IDS + u32::from(number));
             let name = format!("Song {:03}", id.0);
             warnings.extend(song.warnings.iter().map(|w| format!("{name} {w}")));
+            let bank = banks[index];
+            let programs = &loader.banks[&bank].programs;
+            for (_, program) in song.tracks.iter().flat_map(|t| &t.programs) {
+                if !programs.contains_key(program) {
+                    missing.insert((index, *program));
+                }
+            }
             let tempo = sequence::tempo_points(&song.tempo, ticks_per_quarter);
             let song = Song {
                 name,
@@ -183,8 +203,8 @@ impl SoundDriver for Nspc {
                 favourite: false,
                 ticks_per_quarter,
                 tempo,
-                tracks: parsed::tracks(used(song.tracks), None),
-                bank: None,
+                tracks: parsed::tracks(used(song.tracks), Some(programs)),
+                bank: Some(bank),
                 reverb: None,
                 volume: 127,
                 priority: 0,
@@ -197,6 +217,9 @@ impl SoundDriver for Nspc {
                 songs.insert(id, song);
             }
         }
+        for (set, program) in missing {
+            warnings.push(format!("Instrument {program} of set {set} is played but doesn't exist"));
+        }
         progress(Progress { done: total, total });
         let first = &sets[0];
         Ok(Project {
@@ -204,9 +227,9 @@ impl SoundDriver for Nspc {
             source: Some(image.source_info(candidate.offset)),
             driver: profile(self, &first.memory, &first.driver, ticks_per_quarter, filters),
             songs,
-            instruments: BTreeMap::new(),
-            banks: BTreeMap::new(),
-            samples: BTreeMap::new(),
+            instruments: loader.instruments,
+            banks: loader.banks,
+            samples: loader.samples,
             warnings,
         })
     }

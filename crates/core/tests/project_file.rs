@@ -11,6 +11,7 @@ fn project() -> Project {
         velocity_high: 127,
         fixed_key: Some(60),
         root_key: None,
+        rate: None,
         pan: Some(-10),
         source,
         envelope,

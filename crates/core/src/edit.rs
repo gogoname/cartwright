@@ -288,7 +288,8 @@ impl Project {
                     .and_then(|i| i.zone(note.key, note.velocity));
                 let Some(zone) = zone else { continue };
                 let pool = match zone.source {
-                    Source::Sample { .. } => 0,
+                    // On the SNES any voice can play noise too.
+                    Source::Sample { .. } | Source::Hiss { .. } => 0,
                     Source::Square { sweep: Some(_), .. } => 1,
                     Source::Square { sweep: None, .. } => 2,
                     Source::Wave { .. } => 3,

@@ -130,7 +130,7 @@ impl<'a> VoiceLoader<'a> {
             (_, Source::Sample { .. }) => "Sampled",
             (_, Source::Square { .. } | Source::Pulse { .. }) => "Square",
             (_, Source::Wave { .. }) => "Wave",
-            (_, Source::Noise { .. }) => "Noise",
+            (_, Source::Noise { .. } | Source::Hiss { .. }) => "Noise",
         }
     }
 
@@ -235,6 +235,7 @@ impl<'a> VoiceLoader<'a> {
             velocity_high: 127,
             fixed_key: None,
             root_key: None,
+            rate: None,
             pan: None,
             source,
             envelope,

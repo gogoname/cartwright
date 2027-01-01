@@ -168,6 +168,7 @@ impl<'a> BankLoader<'a> {
             velocity_high: 127,
             fixed_key: None,
             root_key: Some(root.min(127)),
+            rate: None,
             pan: (pan != 64).then(|| (i32::from(pan) - 64).clamp(-64, 63) as i8),
             source,
             envelope: Envelope::Nitro { attack, decay, sustain, release },

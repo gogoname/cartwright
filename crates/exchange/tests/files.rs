@@ -16,6 +16,7 @@ fn zone(source: Source, envelope: Envelope) -> Zone {
         velocity_high: 127,
         fixed_key: None,
         root_key: None,
+        rate: None,
         pan: None,
         source,
         envelope,

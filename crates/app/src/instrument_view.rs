@@ -173,6 +173,7 @@ fn source_name(project: &Project, zone: &Zone) -> String {
         Source::Wave { .. } => "Custom wave".into(),
         Source::Noise { short: true } => "Metallic noise".into(),
         Source::Noise { short: false } => "Noise".into(),
+        Source::Hiss { speed } => format!("Noise, speed {speed}"),
     }
 }
 
@@ -201,24 +202,37 @@ fn show_zone(ui: &mut Ui, project: &Project, zone: &Zone) {
                 steps.iter().flat_map(|b| [b >> 4, b & 15]).flat_map(|n| [level(n); 8]).collect();
             waveform(ui, &shape.into(), None);
         }
-        Source::Square { .. } | Source::Pulse { .. } | Source::Noise { .. } => {}
+        Source::Square { .. } | Source::Pulse { .. } | Source::Noise { .. } | Source::Hiss { .. } => {}
     }
     ui.add_space(6.0);
-    let (values, note) = match zone.envelope {
+    let plain = ["Attack", "Decay", "Sustain", "Release"];
+    let (names, values, note) = match zone.envelope {
         Envelope::Mp2k { attack, decay, sustain, release } => (
+            plain,
             [attack, decay, sustain, release],
             "0 to 255. Higher is a faster attack, but a slower decay and release",
         ),
         Envelope::Psg { attack, decay, sustain, release } => {
-            ([attack, decay, sustain, release], "0 to 15. Higher is slower; sustain is a volume")
+            (plain, [attack, decay, sustain, release], "0 to 15. Higher is slower; sustain is a volume")
         }
         Envelope::Nitro { attack, decay, sustain, release } => (
+            plain,
             [attack, decay, sustain, release],
             "0 to 127. Higher is faster; sustain is a volume. A release of 255 lets the sound play to its end",
         ),
+        Envelope::Snes { adsr1, adsr2, .. } if adsr1 & 0x80 != 0 => (
+            ["Attack", "Decay", "Sustain", "Fade"],
+            [adsr1 & 15, adsr1 >> 4 & 7, adsr2 >> 5, adsr2 & 31],
+            "Higher is faster; sustain is a volume, 0 to 7. The fade goes on for as long as the note is held",
+        ),
+        Envelope::Snes { gain, .. } => (
+            ["Gain", "", "", ""],
+            [gain, 0, 0, 0],
+            "Below 128 this is a steady volume; above, a rise or fall",
+        ),
     };
     ui.horizontal(|ui| {
-        for (name, value) in ["Attack", "Decay", "Sustain", "Release"].into_iter().zip(values) {
+        for (name, value) in names.into_iter().zip(values).filter(|(name, _)| !name.is_empty()) {
             ui.weak(name);
             ui.label(RichText::new(value.to_string()).monospace());
             ui.add_space(8.0);

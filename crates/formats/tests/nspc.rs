@@ -118,6 +118,33 @@ fn echo_is_for_the_whole_song() {
 }
 
 #[test]
+fn instruments_and_drums() {
+    let voice: &[u8] = &[24, 0x7F, 0xA4, 0xE0, 2, 0xA4, 0xE0, 1, 0xA4, 0xFA, 1, 0xCA, 0xCB, 0];
+    let project = extract(card(&[&[voice]]).finish());
+    let song = &project.songs[&SongId(1)];
+    let zones = |i: usize| {
+        let note = &song.tracks[0].notes[i];
+        let id = song.tracks[0].instrument_of(note).unwrap();
+        project.instruments[&id].zone(note.key, note.velocity).unwrap()
+    };
+    let Source::Sample { sample, .. } = zones(0).source else { panic!() };
+    let sample = &project.samples[&sample];
+    // Both blocks go into the loop, once as they first sound and then as they repeat.
+    assert_eq!((sample.loop_start, sample.pcm.len()), (Some(16), 32));
+    assert!(sample.pcm[0] > 10_000 && sample.pcm[8] < -10_000);
+    // 535 / 4096 of the chip's rate, times the tuning of 4.
+    assert!((zones(0).rate.unwrap() - 32_000.0 * 535.0 * 4.0 / 4096.0).abs() < 0.01);
+    assert_eq!(zones(0).envelope, Envelope::Snes { adsr1: 0x8F, adsr2: 0xE0, gain: 0 });
+    let Source::Sample { sample, .. } = zones(1).source else { panic!() };
+    assert_eq!(project.samples[&sample].loop_start, None);
+    assert_eq!(zones(2).source, Source::Hiss { speed: 0x0C });
+    // Drums count from instrument 1, on keys from 36.
+    assert_eq!((song.tracks[0].notes[3].key, song.tracks[0].notes[4].key), (36, 37));
+    assert_eq!((&zones(3).source, zones(3).fixed_key), (&zones(2).source, Some(60)));
+    assert_eq!((&zones(4).source, zones(4).fixed_key), (&zones(1).source, Some(60)));
+}
+
+#[test]
 fn every_set_of_songs_is_found() {
     let mut card = card(&[&[&[24, 0x7F, 0xA4, 0]]]);
     card.sets.push(vec![vec![vec![vec![24, 0x7F, 0xA5, 0]]], vec![vec![vec![24, 0x7F, 0xA4, 0]]]]);
@@ -125,6 +152,7 @@ fn every_set_of_songs_is_found() {
     let found: Vec<_> = project.songs.iter().map(|(id, s)| (id.0, s.tracks[0].notes[0].key)).collect();
     // The second song of the other set is the same as the first, so it's left out.
     assert_eq!(found, [(1, 60), (101, 61)]);
+    assert_eq!((project.banks.len(), project.instruments.len(), project.samples.len()), (2, 3, 2));
 }
 
 #[test]
@@ -146,6 +174,8 @@ fn the_first_version_has_other_numbers() {
     assert_eq!(points(track, Param::PitchBend).last(), Some(&(97, 256)));
     // Always one faster than asked.
     assert!((song.tempo[0].bpm - 32.0 * 30_000.0 / 256.0 / 24.0).abs() < 1e-9);
+    let drum = project.instruments[&track.instrument_of(&track.notes[1]).unwrap()].zone(37, 100).unwrap();
+    assert_eq!(drum.fixed_key, Some(64));
 }
 
 #[test]

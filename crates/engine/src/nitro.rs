@@ -608,6 +608,8 @@ impl Console for Nitro {
                     | Envelope::Psg { attack, decay, sustain, release } => {
                         [attack, decay, sustain, release].map(i32::from)
                     }
+                    // Another console's. Just hold the note.
+                    Envelope::Snes { .. } => [127; 4],
                 };
                 let priority = (i32::from(self.sequencer.sequence.priority) + track.priority).min(255);
                 let Some(slot) = self.find_voice(voicing.sound, priority) else { return };

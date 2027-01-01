@@ -140,4 +140,10 @@ impl Memory {
     pub fn origin(&self, at: u16) -> Option<u32> {
         Some(self.origin[usize::from(at)]).filter(|o| *o != NOWHERE)
     }
+
+    pub fn array<const N: usize>(&self, at: u16) -> Option<[u8; N]> {
+        let at = usize::from(at);
+        self.origin.get(at..at + N)?.iter().all(|o| *o != NOWHERE).then_some(())?;
+        self.data[at..at + N].try_into().ok()
+    }
 }

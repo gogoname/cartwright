@@ -200,6 +200,8 @@ impl Builder<'_> {
                     }
                 }
             }
+            // Not played yet.
+            Source::Hiss { .. } => {}
             Source::Noise { .. } if matches!(zone.envelope, Envelope::Nitro { .. }) => {
                 let stored = self.hiss();
                 parts.push((low, high, vec![(ROOT_KEY, 60)], stored));
@@ -596,6 +598,7 @@ fn envelope(out: &mut Generators, zone: &Zone, driver: &DriverProfile, wave: boo
             out.push((SUSTAIN, signed((shape::depth(sustain) * 10.0).min(1000.0))));
             out.push((RELEASE, time(if release == 255 { 100.0 } else { fall(release) })));
         }
+        Envelope::Snes { .. } => {}
         Envelope::Psg { attack, decay, sustain, release } => {
             // Chip volumes move in even steps instead, so quiet notes reach silence
             // sooner. This is right for a typical note.

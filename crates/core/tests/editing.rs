@@ -29,6 +29,7 @@ fn project() -> Project {
         velocity_high: 127,
         fixed_key: None,
         root_key: None,
+        rate: None,
         pan: None,
         source,
         envelope: Envelope::Psg { attack: 0, decay: 0, sustain: 15, release: 0 },

@@ -22,12 +22,15 @@ pub(crate) struct Driver {
     pub early: bool,
     /// Where the entry for song 0 would be; songs count from 1.
     pub songs: u16,
+    pub instruments: u16,
     /// Early drivers keep drums apart.
     pub drums: Option<u16>,
     pub gates: u16,
     pub velocities: u16,
     pub pan: u16,
     pub filters: u16,
+    /// High byte of the sample list's address.
+    pub samples: u8,
     pub main_volume: u8,
 }
 
@@ -47,17 +50,28 @@ impl Driver {
         let shared = Self {
             early: false,
             songs: 0,
+            instruments: 0,
             drums: None,
             gates: word(gates),
             velocities: word(gates + 10),
             pan,
             filters,
+            samples: 0,
             main_volume: 0,
         };
         if let Some(songs) = standard {
+            // MUL YA; MOVW $14,YA; CLRC; ADC $14,#low; ADC $15,#high
+            let instruments = at(pattern!(0xCF 0xDA _ 0x60 0x98 _ _ 0x98 _ _), 5)?;
             // Writes to the chip: MOV A,#value; MOV Y,#register; CALL
+            let samples = at(pattern!(0xE8 _ 0x8D 0x5D 0x3F), 1)?;
             let main_volume = at(pattern!(0xE8 _ 0x8D 0x0C 0x3F), 1);
-            Some(Self { songs: word(songs), main_volume: main_volume.map_or(0x60, byte) & 0x7F, ..shared })
+            Some(Self {
+                songs: word(songs),
+                instruments: u16::from_le_bytes([byte(instruments), byte(instruments + 3)]),
+                samples: byte(samples),
+                main_volume: main_volume.map_or(0x60, byte) & 0x7F,
+                ..shared
+            })
         } else {
             let table = |pattern: &Pattern| {
                 let at = at(pattern, 3)?;
@@ -74,7 +88,9 @@ impl Driver {
             Some(Self {
                 early: true,
                 songs: word(early?),
+                instruments: table(pattern!(0x8D 0x05 0x8F _ _ 0x8F _ _ 0xCF))?,
                 drums: table(pattern!(0x8D 0x06 0x8F _ _ 0x8F _ _ 0x3F)),
+                samples: start(0x5D)?,
                 main_volume: start(0x0C)? & 0x7F,
                 ..shared
             })

@@ -599,6 +599,8 @@ impl Console for Mp2k {
             | Envelope::Nitro { attack, decay, sustain, release } => {
                 [attack, decay, sustain, release].map(i32::from)
             }
+            // Another console's. Just hold the note.
+            Envelope::Snes { .. } => [255, 255, 255, 0],
         };
         let channel = match voicing.sound {
             Sound::Sample { index, fixed_rate, reverse } => {

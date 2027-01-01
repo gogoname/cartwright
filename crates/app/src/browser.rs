@@ -86,7 +86,7 @@ pub fn instrument_kind(project: &Project, id: InstrumentId) -> &'static str {
             Source::Square { .. } => "square",
             Source::Pulse { .. } => "pulse",
             Source::Wave { .. } => "wave",
-            Source::Noise { .. } => "noise",
+            Source::Noise { .. } | Source::Hiss { .. } => "noise",
         },
         _ if instrument.is_drum_kit() => "drums",
         _ => "multi-sample",

@@ -68,6 +68,8 @@ impl SoundBank {
                         Source::Pulse { eighths } => Sound::Pulse { eighths: *eighths },
                         Source::Wave { steps } => Sound::Wave(*steps),
                         Source::Noise { short } => Sound::Noise { short: *short },
+                        // Not played yet.
+                        Source::Hiss { .. } => return None,
                     };
                     let root_key = zone.root_key.unwrap_or(match &zone.source {
                         Source::Sample { sample, .. } => project.samples[sample].root_key,
