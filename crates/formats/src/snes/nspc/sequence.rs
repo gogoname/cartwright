@@ -17,6 +17,8 @@ pub(super) const VOICES: usize = 8;
 pub(super) const LOWEST_KEY: u8 = 24;
 /// Drum kits are numbered from here, plus the first instrument they use.
 pub(super) const DRUM_KITS: u16 = 0x100;
+/// What plays the first drum, in all but the first version.
+const FIRST_DRUM: u8 = 0xCA;
 /// MIDI key of a kit's first drum.
 pub(super) const FIRST_DRUM_KEY: u8 = 36;
 /// Pitch bends count in 1/256 semitones with this range.
@@ -570,6 +572,10 @@ impl Player<'_> {
         let voice = &mut self.voices[index];
         let mut set = |param, value: i32| voice.track.set(param, tick, value);
         match command {
+            // Numbers that high are for drums, as in notes.
+            Instrument if a >= 0x80 && !self.driver.early => {
+                voice.baked.instrument = a.wrapping_sub(FIRST_DRUM).wrapping_add(self.drums);
+            }
             Instrument => voice.baked.instrument = a,
             Pan => {
                 voice.pan.value = i32::from(a & 0x1F) << 8;

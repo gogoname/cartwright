@@ -6,6 +6,7 @@
 
 mod bank;
 mod driver;
+mod packs;
 mod sequence;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,7 @@ use crate::rom::Reader;
 use crate::{Candidate, Progress, RomImage, SoundDriver, System};
 use bank::BankLoader;
 use driver::Driver;
+use packs::Packs;
 
 /// Songs are numbered from here in the second set, and so on.
 const SET_IDS: u32 = 100;
@@ -40,6 +42,10 @@ pub struct Nspc;
 struct Set {
     memory: Memory,
     driver: Driver,
+    /// Sets with the same instruments share a bank.
+    bank: u32,
+    /// Added to each number, to tell songs in different sets apart.
+    first_id: u32,
     /// Number and address of each song that isn't in an earlier set.
     songs: Vec<(u16, u16)>,
 }
@@ -53,6 +59,34 @@ struct Found {
 
 /// Finds the driver, and every state of memory with songs in it.
 fn sets(rom: Reader, mapping: Mapping) -> Option<Found> {
+    uploaded_sets(rom, mapping).or_else(|| packed_sets(rom, mapping))
+}
+
+/// For games that load a few packs for each song.
+fn packed_sets(rom: Reader, mapping: Mapping) -> Option<Found> {
+    let packs = Packs::find(rom, mapping)?;
+    let mut seen = BTreeSet::new();
+    let mut banks = Vec::new();
+    let mut sets = Vec::new();
+    for (number, song) in (1..).zip(&packs.songs) {
+        let memory = packs.memory(rom, *song);
+        let at = memory.u16(packs.driver.songs.wrapping_add(number * 2));
+        if !is_song(&memory, at) || !seen.insert(memory.origin(at)) {
+            continue;
+        }
+        let instruments = &song[..2];
+        let bank = banks.iter().position(|b| *b == instruments).unwrap_or_else(|| {
+            banks.push(instruments);
+            banks.len() - 1
+        });
+        let driver = packs.driver.clone();
+        sets.push(Set { memory, driver, bank: bank as u32, first_id: 0, songs: vec![(number, at)] });
+    }
+    Some(Found { offset: packs.offset, entry: packs.entry, sets })
+}
+
+/// For games that upload a list of songs at a time.
+fn uploaded_sets(rom: Reader, mapping: Mapping) -> Option<Found> {
     let uploads = upload::find(rom, mapping);
     let with_driver = uploads.values().filter(|u| u.covers(u.entry)).filter_map(|upload| {
         let mut memory = Memory::new();
@@ -82,7 +116,8 @@ fn sets(rom: Reader, mapping: Mapping) -> Option<Found> {
             .filter(|(_, at)| seen.insert(memory.origin(*at)))
             .collect();
         if !songs.is_empty() {
-            sets.push(Set { memory, driver: driver.clone(), songs });
+            let bank = sets.len() as u32;
+            sets.push(Set { memory, driver: driver.clone(), bank, first_id: bank * SET_IDS, songs });
         }
     }
     Some(Found { offset: engine.offset, entry: engine.entry, sets })
@@ -174,26 +209,29 @@ impl SoundDriver for Nspc {
         let filters = asked.max().unwrap_or(0) + 1;
 
         let mut loader = BankLoader::default();
-        let mut banks = Vec::new();
-        for (index, set) in sets.iter().enumerate() {
-            let mine = read.iter().filter(|(i, ..)| *i == index);
+        let mut banks = BTreeMap::new();
+        for set in &sets {
+            if banks.contains_key(&set.bank) {
+                continue;
+            }
+            let mine = read.iter().filter(|(i, ..)| sets[*i].bank == set.bank);
             let tracks = mine.flat_map(|(.., song)| &song.tracks);
-            let kits = tracks.flat_map(|t| &t.programs).map(|p| p.1).filter(|p| *p >= sequence::DRUM_KITS);
-            banks.push(loader.load(index as u32, &set.memory, &set.driver, &kits.collect()));
+            let used = tracks.flat_map(|t| &t.programs).map(|p| p.1);
+            banks.insert(set.bank, loader.load(set.bank, &set.memory, &set.driver, &used.collect()));
         }
 
         let mut warnings = Vec::new();
         let mut missing = BTreeSet::new();
         let mut songs = BTreeMap::new();
         for (index, number, address, song) in read {
-            let id = SongId(index as u32 * SET_IDS + u32::from(number));
+            let id = SongId(sets[index].first_id + u32::from(number));
             let name = format!("Song {:03}", id.0);
             warnings.extend(song.warnings.iter().map(|w| format!("{name} {w}")));
-            let bank = banks[index];
+            let bank = banks[&sets[index].bank];
             let programs = &loader.banks[&bank].programs;
             for (_, program) in song.tracks.iter().flat_map(|t| &t.programs) {
                 if !programs.contains_key(program) {
-                    missing.insert((index, *program));
+                    missing.insert((sets[index].bank, *program));
                 }
             }
             let tempo = sequence::tempo_points(&song.tempo, ticks_per_quarter);
@@ -328,7 +366,13 @@ pub struct Chip {
 #[doc(hidden)]
 pub fn chip_memory(image: &RomImage, song: SongId) -> Option<Chip> {
     let found = sets(Reader(&image.data), Mapping::of(&image.data)?)?;
-    let set = found.sets.get((song.0 / SET_IDS) as usize)?;
+    let mine = |set: &&Set| set.songs.iter().any(|(number, _)| set.first_id + u32::from(*number) == song.0);
+    let set = found.sets.iter().find(mine)?;
     let early = set.driver.early;
-    Some(Chip { memory: set.memory.data.clone(), entry: found.entry, song: (song.0 % SET_IDS) as u8, early })
+    Some(Chip {
+        memory: set.memory.data.clone(),
+        entry: found.entry,
+        song: (song.0 - set.first_id) as u8,
+        early,
+    })
 }

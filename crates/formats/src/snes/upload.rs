@@ -49,6 +49,11 @@ impl Upload {
         self.blocks.ends_with(&other.blocks)
     }
 
+    /// Where the largest block goes.
+    pub fn largest(&self) -> u16 {
+        self.blocks.iter().max_by_key(|(_, length, _)| *length).map_or(0, |(address, ..)| *address)
+    }
+
     pub fn size(&self) -> usize {
         self.blocks.len()
     }

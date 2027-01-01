@@ -18,6 +18,7 @@ fn card(patterns: &[&[&[u8]]]) -> SnesCard {
         instruments: [[0, 0x8F, 0xE0, 0, 4, 0], [0x8C, 0xFF, 0xE0, 0, 1, 0], [1, 0xFF, 0xF2, 0x7F, 2, 0x80]]
             .concat(),
         drums: vec![],
+        packed: false,
     }
 }
 
@@ -153,6 +154,34 @@ fn every_set_of_songs_is_found() {
     // The second song of the other set is the same as the first, so it's left out.
     assert_eq!(found, [(1, 60), (101, 61)]);
     assert_eq!((project.banks.len(), project.instruments.len(), project.samples.len()), (2, 3, 2));
+}
+
+#[test]
+fn songs_can_come_in_packs() {
+    let note = |key: u8| vec![vec![vec![24, 0x7F, key, 0]]];
+    let mut card = card(&[&[&[24, 0x7F, 0xA4, 0]]]);
+    card.packed = true;
+    // The second pack has a list of two songs, and the game plays the second.
+    card.sets.push(vec![note(0xA5), note(0xA6)]);
+    let project = extract(card.finish());
+    let keys: Vec<_> = project.songs.iter().map(|(id, s)| (id.0, s.tracks[0].notes[0].key)).collect();
+    assert_eq!(keys, [(1, 60), (2, 62)]);
+    assert_eq!(project.banks.len(), 1);
+}
+
+#[test]
+fn slides_can_wrap_around() {
+    // From the lowest key down by one: the driver sees 127 instead.
+    let song = song(&[&[&[0xF1, 0, 4, 0xFF, 24, 0x7F, 0x80, 0]]]);
+    let last = points(&song.tracks[0], Param::PitchBend).last().copied();
+    assert_eq!(points(&song.tracks[0], Param::BendRange).last(), Some(&(0, 127)));
+    assert_eq!(last, Some((4, 32 * 256 - 1)));
+}
+
+#[test]
+fn ties_stall_the_vibrato() {
+    let song = song(&[&[&[0xE3, 0, 20, 90, 24, 0x7F, 0xA4, 0xC8, 0xC8, 0xC9, 0xC9, 0]]]);
+    assert_eq!(points(&song.tracks[0], Param::Stall), [(24, 1), (48, 1), (72, 1)]);
 }
 
 #[test]

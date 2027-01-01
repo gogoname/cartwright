@@ -128,6 +128,15 @@ fn super_metroid() {
 }
 
 #[test]
+fn earthbound() {
+    let Some(project) = extract("EARTH BOUND") else { return };
+    // Two instruments that are empty in the game too.
+    assert_eq!(project.warnings.len(), 2, "{:?}", project.warnings);
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (186, 217, 197));
+    assert!(project.songs.values().all(|song| song.note_count() > 0));
+}
+
+#[test]
 fn final_fantasy_iii() {
     let Some(project) = extract("FINAL FANTASY 3") else { return };
     assert_eq!(project.warnings, Vec::<String>::new());

@@ -34,14 +34,23 @@ pub(super) struct BankLoader {
 }
 
 impl BankLoader {
-    /// Reads the instruments that are in memory, and the drum kits that songs use.
-    pub fn load(&mut self, index: u32, memory: &Memory, driver: &Driver, kits: &BTreeSet<u16>) -> BankId {
+    /// Reads the instruments that are in memory, with the drum kits and any others that
+    /// songs use.
+    pub fn load(&mut self, index: u32, memory: &Memory, driver: &Driver, used: &BTreeSet<u16>) -> BankId {
         let mut programs: BTreeMap<u16, InstrumentId> = BTreeMap::new();
         let size = if driver.early { 5 } else { 6 };
+        let mut gap = false;
         for number in 0..MAX_INSTRUMENTS {
             let at = driver.instruments.wrapping_add(number * size);
-            if driver.drums == Some(at) || memory.origin(at).is_none() {
+            if driver.drums == Some(at) {
                 break;
+            }
+            // Songs may load a part further on, after a gap. What else is there may not be
+            // instruments.
+            gap |= memory.origin(at).is_none();
+            let kits = used.iter().filter_map(|program| number.checked_sub(program.checked_sub(DRUM_KITS)?));
+            if gap && !used.contains(&number) && !kits.into_iter().any(|n| n < STANDARD_DRUMS.into()) {
+                continue;
             }
             if let Some(zone) = self.zone(memory, driver, at) {
                 programs.insert(number, self.instrument(memory, at, size, "Sampled", vec![zone]));
@@ -54,7 +63,7 @@ impl BankLoader {
             early_keys.push((number, (memory.u8(at + 5) & 0x7F).saturating_add(super::sequence::LOWEST_KEY)));
             programs.insert(EARLY_DRUM_PROGRAMS + number, self.instrument(memory, at, 6, "Drum", vec![zone]));
         }
-        for kit in kits {
+        for kit in used.iter().filter(|program| **program >= DRUM_KITS) {
             let first = kit - DRUM_KITS;
             let drums: Vec<(u8, u16, u8)> = if driver.early {
                 early_keys.iter().map(|(n, key)| (*n as u8, EARLY_DRUM_PROGRAMS + n, *key)).collect()

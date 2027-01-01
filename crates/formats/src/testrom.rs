@@ -217,6 +217,8 @@ pub struct SnesCard {
     /// As the driver keeps them.
     pub instruments: Vec<u8>,
     pub drums: Vec<u8>,
+    /// Loads songs as EarthBound does, by lists of packs. Each set is then for one song.
+    pub packed: bool,
 }
 
 impl SnesCard {
@@ -323,15 +325,32 @@ impl SnesCard {
         ])];
         uploads.extend(self.sets.iter().skip(1).map(|songs| blocks(&[(Self::SONGS, self.songs(songs))])));
 
+        if self.packed {
+            // Lists of packs are only trusted if they are long enough.
+            uploads.resize(uploads.len().max(8), blocks(&[(0x7000, vec![1])]));
+        }
         let mut rom = vec![0xEA; 0x8000];
+        let mut packs = Vec::new();
         for (i, upload) in uploads.iter().enumerate() {
             let address = 0x8000 + (rom.len() % 0x8000) as u16;
             let bank = (rom.len() / 0x8000) as u8;
             let [low, high] = address.to_le_bytes();
+            if self.packed {
+                packs.extend([bank | 0x80, low, high]);
+                // Packs end without saying where the driver starts.
+                rom.extend(&upload[..upload.len() - 2]);
+                continue;
+            }
             // The game points at each one before sending it.
             let code = [0xA9, low, 0x85, 0, 0xA9, high, 0x85, 1, 0xA9, bank, 0x85, 2];
             rom[0x100 + i * 16..][..12].copy_from_slice(&code);
             rom.extend(upload);
+        }
+        if self.packed {
+            // Song 1 loads the driver, and the others only what differs.
+            let songs = (0..self.sets.len() as u8).flat_map(|i| [0xFF, 0xFF, i]);
+            let list: Vec<u8> = songs.chain(packs).collect();
+            rom[0x100..0x100 + list.len()].copy_from_slice(&list);
         }
         rom.resize(rom.len().next_multiple_of(0x8000), 0);
         rom[0x7FC0..0x7FE0].fill(0);

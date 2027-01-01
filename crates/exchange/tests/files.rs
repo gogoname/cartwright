@@ -286,6 +286,7 @@ fn snes_songs_come_back_from_midi() {
         repeats: true,
         instruments: [[0, 0x8F, 0xE0, 0, 4, 0], [0x8C, 0xFF, 0xE0, 0, 1, 0]].concat(),
         drums: vec![],
+        packed: false,
     };
     come_back_from_midi(card.finish());
 }

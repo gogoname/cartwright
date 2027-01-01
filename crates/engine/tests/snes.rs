@@ -20,6 +20,7 @@ fn project(voices: &[&[u8]]) -> Project {
         instruments: [[0, 0x8F, 0xE0, 0, 4, 0], [0x9C, 0xFF, 0xE0, 0, 1, 0], [1, 0xFF, 0xF2, 0x7F, 2, 0x80]]
             .concat(),
         drums: vec![],
+        packed: false,
     };
     let rom = RomImage::from_bytes(card.finish()).unwrap();
     let (driver, candidate) = detect(&rom).unwrap();
