@@ -5,8 +5,11 @@
 //! a driver, implement [`SoundDriver`] and list it in [`drivers`].
 
 pub mod gba;
+mod parsed;
 pub mod rom;
 mod sha1;
+#[doc(hidden)]
+pub mod testrom;
 
 use anyhow::Result;
 use cartwright_core::Project;
@@ -45,7 +48,7 @@ pub trait SoundDriver: Sync {
 }
 
 pub fn drivers() -> &'static [&'static dyn SoundDriver] {
-    &[]
+    &[&gba::mp2k::Mp2k]
 }
 
 /// Finds the driver most likely to be in use.
