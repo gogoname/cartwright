@@ -7,6 +7,7 @@ use cartwright_core::{
     BankId, Category, DriverProfile, InstrumentId, LoopRange, Note, Param, Point, ProgramChange, Project,
     Song, TempoPoint, Track,
 };
+use cartwright_engine::snes::slide_bends;
 use midly::num::{u4, u7, u15, u24, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, PitchBend, Smf, Timing, TrackEvent, TrackEventKind};
 
@@ -26,7 +27,7 @@ const MAX_TRACKS: usize = 32;
 const DRUM_CHANNEL: u8 = 9;
 
 /// In the order they're numbered, so only ever add to the end.
-const PRIVATE_PARAMS: [Param; 32] = [
+const PRIVATE_PARAMS: [Param; 39] = [
     Param::LfoSpeed,
     Param::LfoDelay,
     Param::ModType,
@@ -59,11 +60,25 @@ const PRIVATE_PARAMS: [Param; 32] = [
     Param::TremoloType,
     Param::PitchModulation,
     Param::Stall,
+    Param::LfoPause,
+    Param::TremoloPause,
+    Param::SlideStep,
+    Param::SlideLength,
+    Param::SlideBack,
+    Param::SlidePause,
+    Param::SlideDelay,
 ];
+/// Among those numbers, says that the track's pitch bends only repeat its slides.
+const SLIDES_REPEATED: u8 = 127;
 
 /// Settings up to 255 need a second message for their lowest bit.
 fn is_wide(driver: &DriverProfile, param: Param) -> bool {
     driver.param(param).is_some_and(|s| s.max > 127)
+}
+
+/// Pans usually have the 128 places of MIDI, but some drivers have twice as many.
+fn is_wide_pan(driver: &DriverProfile) -> bool {
+    driver.param(Param::Pan).is_some_and(|s| s.max > 100)
 }
 
 /// Steps of MIDI's fine tuning, which has 8192 to a semitone, for one of the game's.
@@ -281,6 +296,22 @@ fn export_track<'a>(
     events.meta(0, 0, MetaMessage::TrackName(track.name.as_bytes()));
 
     // These defaults differ between games and other software, so always state them.
+    let slides = if style == Style::Standard && !track.automation.contains_key(&Param::PitchBend) {
+        slide_bends(project, song, track)
+    } else {
+        Vec::new()
+    };
+    if let Some(furthest) = slides.iter().map(|p| p.value.abs()).max() {
+        // In semitones.
+        let range = ((furthest + 99) / 100).clamp(2, 127);
+        events.parameter(0, SETTING, channel, true, (0, 0), range << 7);
+        events.parameter(0, SETTING, channel, false, (PRIVATE, SLIDES_REPEATED), 0);
+        for Point { tick, value } in &slides {
+            let bend = (value * 0x2000 / (range * 100) + 0x2000).clamp(0, 0x3FFF);
+            let bend = PitchBend(midly::num::u14::new(bend as u16));
+            events.midi(*tick, SETTING, channel, MidiMessage::PitchBend { bend });
+        }
+    }
     let stated = [Param::Volume, Param::Pan, Param::BendRange].into_iter().filter_map(|param| {
         let starts = track.automation.get(&param).and_then(|lane| lane.first()).is_some_and(|p| p.tick == 0);
         let spec = project.driver.param(param).filter(|_| !starts)?;
@@ -289,6 +320,7 @@ fn export_track<'a>(
     let lanes = track.automation.iter().flat_map(|(param, lane)| lane.iter().map(|point| (*param, *point)));
     for (param, Point { tick, value }) in stated.chain(lanes) {
         match param {
+            Param::BendRange if !slides.is_empty() => {}
             Param::Volume => {
                 let (low, high) = project.driver.param(param).map_or((0, 127), |s| (s.min, s.max));
                 let volume = if high > 127 { value >> 1 } else { (value - low) * 127 / (high - low).max(1) };
@@ -298,6 +330,11 @@ fn export_track<'a>(
                 if high > 127 {
                     events.control(tick, SETTING, channel, 39, (value as u8 & 1) << 6);
                 }
+            }
+            Param::Pan if is_wide_pan(&project.driver) => {
+                let value = (value + 128).clamp(0, 255) as u8;
+                events.control(tick, SETTING, channel, 10, value >> 1);
+                events.control(tick, SETTING, channel, 42, (value & 1) << 6);
             }
             Param::Pan => events.control(tick, SETTING, channel, 10, (value + 64).clamp(0, 127) as u8),
             Param::Expression => events.control(tick, SETTING, channel, 11, volumes.to_midi(value)),
@@ -594,8 +631,10 @@ struct Channel {
     program: Option<u8>,
     volume: f64,
     expression: f64,
-    /// Vibrato depth as last sent, without its lowest bit.
+    /// Vibrato depth and pan as last sent, without their lowest bits.
     depth: u8,
+    pan: u8,
+    slides_repeated: bool,
     pedal: bool,
     /// Selected parameter: registered or private, then its number.
     parameter: Option<(bool, u8, u8)>,
@@ -616,6 +655,8 @@ impl Channel {
             volume: 100.0,
             expression: 127.0,
             depth: 0,
+            pan: 64,
+            slides_repeated: false,
             pedal: false,
             parameter: None,
             data: (0, 0),
@@ -643,6 +684,9 @@ impl Channel {
 
     fn finish(mut self, driver: &DriverProfile, name: String, end: u32) -> Track {
         self.release(end, |_| true);
+        if self.slides_repeated {
+            self.automation.retain(|param, _| !matches!(param, Param::PitchBend | Param::BendRange));
+        }
         self.notes.sort_by_key(|n| (n.start, n.key));
         let mut track = Track { name, ..Default::default() };
         // The first note on each tick decides the track's instrument.
@@ -775,6 +819,13 @@ impl Reader<'_> {
                     self.project.driver.param(Param::Volume).map_or((0, 127), |s| (s.min, s.max));
                 channel.set(Param::Volume, tick, low + volume * (high - low) / 127);
             }
+            10 if is_wide_pan(&self.project.driver) => {
+                channel.pan = value;
+                channel.set(Param::Pan, tick, i32::from(value) * 2 - 128);
+            }
+            42 if self.private && is_wide_pan(&self.project.driver) => {
+                channel.set(Param::Pan, tick, i32::from(channel.pan) * 2 + i32::from(value >> 6) - 128);
+            }
             10 => channel.set(Param::Pan, tick, i32::from(value) - 64),
             64 => {
                 channel.pedal = value >= 64;
@@ -807,6 +858,7 @@ impl Reader<'_> {
                         channel.set(Param::Tune, tick, (data - 0x2000).div_euclid(step));
                     }
                     Some((true, 0, 2)) => channel.set(Param::KeyShift, tick, (data >> 7) - 64),
+                    Some((false, PRIVATE, SLIDES_REPEATED)) if self.private => channel.slides_repeated = true,
                     Some((false, PRIVATE, number)) if self.private => {
                         if let Some(&param) = PRIVATE_PARAMS.get(usize::from(number)) {
                             channel.set(param, tick, data - 0x2000);

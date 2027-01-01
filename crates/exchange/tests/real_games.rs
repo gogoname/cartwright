@@ -53,7 +53,8 @@ fn every_song_survives_midi() {
                         let value = |t: &Track| t.value_at(spec.param, point.tick).unwrap_or(spec.default);
                         let place = format!("{at} track {i} {:?} at {}", spec.param, point.tick);
                         // MIDI has no room for pans that overshoot either side.
-                        let kept = |v: i32| if spec.param == Param::Pan { v.clamp(-64, 63) } else { v };
+                        let overshoots = spec.param == Param::Pan && spec.max < 100;
+                        let kept = |v: i32| if overshoots { v.clamp(-64, 63) } else { v };
                         assert_eq!(kept(value(before)), value(after), "{place}");
                     }
                 }
@@ -63,7 +64,7 @@ fn every_song_survives_midi() {
 }
 
 /// What SNES songs can set that SF2 and MIDI have no place for.
-const SNES_ONLY: [Param; 9] = [
+const SNES_ONLY: [Param; 10] = [
     Param::EchoLeft,
     Param::EchoRight,
     Param::Attack,
@@ -71,6 +72,7 @@ const SNES_ONLY: [Param; 9] = [
     Param::Sustain,
     Param::Release,
     Param::TremoloDepth,
+    Param::Surround,
     Param::PitchModulation,
     Param::Stall,
 ];

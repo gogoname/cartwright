@@ -307,6 +307,43 @@ fn square_songs_come_back_from_midi() {
     come_back_from_midi(card.finish());
 }
 
+#[test]
+fn rare_songs_come_back_from_midi() {
+    let [low, high] = (cartwright_formats::testrom::RareCard::START + 2).to_le_bytes();
+    let voice = [
+        0x01, 1, 0x02, 90, 0xD0, 0x10, 0x8F, 0xE0, 0x0D, 4, 2, 9, 0x08, 1, 1, 20, 0xE0, 3, 0xA5, 24, 0x12, 9,
+        0xA7, 24, 0x0B, 90, 0x01, 2, 0x0F, 3, 1, 4, 5, 0x10, 0x85, 0x54, 0x26, 2, 3, 4, 5, 0xA5, 9, 0x2F, 4,
+        2, 4, 1, 0x02, 33, 77, 0xA9, 15, 0x30, 0x15, 60, 20, 236, 0x16, 0x11, 70, 70, 0xA8, 40, 0x17, 0x0E,
+        0x0A, 0xA8, 8, 0x03, low, high,
+    ];
+    let card = cartwright_formats::testrom::RareCard { songs: vec![vec![voice.to_vec(), voice.to_vec()]] };
+    come_back_from_midi(card.finish());
+}
+
+/// Other software only knows pitch bends, but they shouldn't come back as well.
+#[test]
+fn slides_become_pitch_bends() {
+    // An octave up in 32 steps.
+    let other = project().driver;
+    let voice = vec![0x01, 1, 0x02, 90, 90, 0x10, 0xFF, 0xE0, 0x08, 0, 1, 32, 64, 0, 0x99, 64, 0];
+    let card = cartwright_formats::testrom::RareCard { songs: vec![vec![voice]] };
+    let rom = cartwright_formats::RomImage::from_bytes(card.finish()).unwrap();
+    let (driver, candidate) = cartwright_formats::detect(&rom).unwrap();
+    let project = driver.extract(&rom, &candidate, &mut |_| {}).unwrap();
+    let song = project.songs.values().next().unwrap();
+    let bytes = midi::export(&project, song, Style::Standard).unwrap();
+
+    let read = midi::import(&bytes, &project, "file", song.bank, None).unwrap().song;
+    assert_eq!(read.tracks[0].value_at(Param::SlideStep, 0), Some(64));
+    assert!(!read.tracks[0].automation.contains_key(&Param::PitchBend));
+
+    let elsewhere = Project { driver: other, ..project.clone() };
+    let read = midi::import(&bytes, &elsewhere, "file", song.bank, None).unwrap().song;
+    let bend = |tick| read.tracks[0].value_at(Param::PitchBend, tick).unwrap_or(0);
+    assert_eq!(read.tracks[0].value_at(Param::BendRange, 0), Some(12));
+    assert!(bend(60) >= 63 && (20..50).contains(&bend(10)), "{} {}", bend(10), bend(60));
+}
+
 fn come_back_from_midi(rom: Vec<u8>) {
     let rom = cartwright_formats::RomImage::from_bytes(rom).unwrap();
     let (driver, candidate) = cartwright_formats::detect(&rom).unwrap();
