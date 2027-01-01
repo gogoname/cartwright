@@ -1,6 +1,6 @@
 //! ROM loading and sound driver support.
 //!
-//! A *system* (GBA, DS) says how to read a file; a *driver* says how its music is
+//! A *system* (GBA, DS, SNES) says how to read a file; a *driver* says how its music is
 //! stored. They are separate because one console's games use many drivers. To add
 //! a driver, implement [`SoundDriver`] and list it in [`drivers`].
 
@@ -9,6 +9,7 @@ pub mod nds;
 mod parsed;
 pub mod rom;
 mod sha1;
+pub mod snes;
 #[doc(hidden)]
 pub mod testrom;
 

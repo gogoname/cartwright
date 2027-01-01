@@ -5,12 +5,13 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use cartwright_core::SourceInfo;
 
-use crate::{gba, nds, sha1};
+use crate::{gba, nds, sha1, snes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Gba,
     Nds,
+    Snes,
 }
 
 impl fmt::Display for System {
@@ -18,6 +19,7 @@ impl fmt::Display for System {
         f.write_str(match self {
             System::Gba => "Game Boy Advance",
             System::Nds => "Nintendo DS",
+            System::Snes => "Super Nintendo",
         })
     }
 }
@@ -53,7 +55,10 @@ impl RomImage {
         if gba::is_rom(&data) {
             return Ok(gba::load(data));
         }
-        bail!("not a recognised ROM (supported: Game Boy Advance, Nintendo DS)")
+        if snes::is_rom(&data) {
+            return Ok(snes::load(data));
+        }
+        bail!("not a recognised ROM (supported: Game Boy Advance, Nintendo DS, Super Nintendo)")
     }
 
     pub fn source_info(&self, song_table: u32) -> SourceInfo {

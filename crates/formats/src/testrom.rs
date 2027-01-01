@@ -201,3 +201,141 @@ impl TestCard {
         rom
     }
 }
+
+/// Patterns, each with a stream of bytes for every voice it uses.
+pub type SnesSong = Vec<Vec<Vec<u8>>>;
+
+/// A made-up SNES game with a sound driver of Nintendo's kind. Of the driver there is
+/// only the code by which it's recognised.
+pub struct SnesCard {
+    /// Like the first version, which differs in a few ways.
+    pub early: bool,
+    /// Sets of songs. Each song ends after its last pattern, or goes back to the start if `repeats`.
+    pub sets: Vec<Vec<SnesSong>>,
+    pub repeats: bool,
+    /// As the driver keeps them.
+    pub instruments: Vec<u8>,
+    pub drums: Vec<u8>,
+}
+
+impl SnesCard {
+    pub const GATES: [u8; 8] = [0x32, 0x65, 0x7F, 0x98, 0xB2, 0xCB, 0xE5, 0xFC];
+    pub const VELOCITIES: [u8; 16] =
+        [0x19, 0x32, 0x4C, 0x65, 0x72, 0x7F, 0x8C, 0x98, 0xA5, 0xB2, 0xBF, 0xCB, 0xD8, 0xE5, 0xF2, 0xFC];
+    const ENTRY: u16 = 0x800;
+    const TABLES: u16 = 0xC00;
+    const INSTRUMENTS: u16 = 0xD00;
+    const DRUMS: u16 = 0xD80;
+    const SAMPLES: u16 = 0x1000;
+    /// Where the song list is.
+    pub const SONGS: u16 = 0x2000;
+
+    fn code(&self) -> Vec<u8> {
+        let word = |at: u16| at.to_le_bytes();
+        let [low, high] = word(Self::INSTRUMENTS);
+        let [gates, velocities, pan, filters, registers, values] =
+            [0, 8, 0x20, 0x40, 0x60, 0x68].map(|at| word(Self::TABLES + at));
+        let (songs, songs_high) = (word(Self::SONGS - 2), word(Self::SONGS - 1));
+        let mut code = vec![0x9F, 0x28, 0x07, 0xFD, 0xF6, gates[0], gates[1], 0xD5, 1, 2];
+        code.extend([0xAE, 0x28, 0x0F, 0xFD, 0xF6, velocities[0], velocities[1]]);
+        code.extend([0x8D, 0x08, 0xCF, 0x5D, 0x8D, 0x0F, 0xF5, filters[0], filters[1]]);
+        code.extend([0xEB, 0x11, 0xF6, pan[0] + 1, pan[1], 0x80, 0xB6, pan[0], pan[1], 0xEB, 0x10, 0xCF]);
+        if self.early {
+            code.extend([0x8F, 2, 0x0C, 0x1C, 0xFD, 0xF6, songs[0], songs[1], 0xC4, 0x40]);
+            code.extend([0xF6, songs_high[0], songs_high[1], 0xC4, 0x41]);
+            code.extend([0x8D, 5, 0x8F, low, 0x14, 0x8F, high, 0x15, 0xCF]);
+            let [low, high] = word(Self::DRUMS);
+            code.extend([0x8D, 6, 0x8F, low, 0x14, 0x8F, high, 0x15, 0x3F]);
+            code.extend([0xCD, 1, 0xF5, registers[0], registers[1], 0xFD, 0xF5, values[0], values[1], 0x3F]);
+        } else {
+            code.extend([0x1C, 0x5D, 0xF5, songs_high[0], songs_high[1]]);
+            code.extend([0xFD, 0xF5, songs[0], songs[1], 0xDA, 0x40]);
+            code.extend([0xCF, 0xDA, 0x14, 0x60, 0x98, low, 0x14, 0x98, high, 0x15]);
+            code.extend([0xE8, (Self::SAMPLES >> 8) as u8, 0x8D, 0x5D, 0x3F, 0xE8, 0x60, 0x8D, 0x0C, 0x3F]);
+        }
+        code
+    }
+
+    fn songs(&self, songs: &[SnesSong]) -> Vec<u8> {
+        let mut data = vec![0; songs.len() * 2];
+        let here = |data: &Vec<u8>| (Self::SONGS + data.len() as u16).to_le_bytes();
+        for (i, patterns) in songs.iter().enumerate() {
+            let start = here(&data);
+            data[i * 2..i * 2 + 2].copy_from_slice(&start);
+            let list = data.len();
+            data.resize(list + patterns.len() * 2, 0);
+            if self.repeats {
+                data.extend([0xFF, 0, start[0], start[1]]);
+            }
+            data.extend([0, 0]);
+            for (n, voices) in patterns.iter().enumerate() {
+                let at = here(&data);
+                data[list + n * 2..list + n * 2 + 2].copy_from_slice(&at);
+                let pointers = data.len();
+                data.resize(pointers + 16, 0);
+                for (v, stream) in voices.iter().enumerate() {
+                    let at = here(&data);
+                    data[pointers + v * 2..pointers + v * 2 + 2].copy_from_slice(&at);
+                    data.extend(stream);
+                }
+            }
+        }
+        data
+    }
+
+    pub fn finish(&self) -> Vec<u8> {
+        let mut tables = vec![0; 0x70];
+        tables[..8].copy_from_slice(&Self::GATES);
+        tables[8..24].copy_from_slice(&Self::VELOCITIES);
+        for (i, pan) in tables[0x20..0x36].iter_mut().enumerate() {
+            *pan = (i * 6).min(127) as u8;
+        }
+        tables[0x40] = 127;
+        tables[0x48..0x50].copy_from_slice(&[10, 20, 30, 40, 50, 60, 70, 80]);
+        tables[0x60..0x62].copy_from_slice(&[0x5D, 0x0C]);
+        tables[0x68..0x6A].copy_from_slice(&[(Self::SAMPLES >> 8) as u8, 0x7F]);
+        // A square wave that repeats, and a click that doesn't.
+        let mut samples = vec![0x10, 0x10, 0x10, 0x10, 0x20, 0x10, 0x20, 0x10];
+        samples.resize(0x10, 0);
+        samples.extend([0xB3, 0x77, 0x77, 0x77, 0x77, 0x99, 0x99, 0x99, 0x99]);
+        samples.resize(0x20, 0);
+        samples.extend([0xA1, 0x70, 0, 0, 0, 0, 0, 0, 0]);
+
+        let blocks = |list: &[(u16, Vec<u8>)]| {
+            let mut data = Vec::new();
+            for (at, bytes) in list.iter().filter(|(_, bytes)| !bytes.is_empty()) {
+                data.extend((bytes.len() as u16).to_le_bytes());
+                data.extend(at.to_le_bytes());
+                data.extend(bytes);
+            }
+            data.extend([0, 0]);
+            data.extend(Self::ENTRY.to_le_bytes());
+            data
+        };
+        let mut uploads = vec![blocks(&[
+            (Self::ENTRY, self.code()),
+            (Self::TABLES, tables),
+            (Self::INSTRUMENTS, self.instruments.clone()),
+            (Self::DRUMS, self.drums.clone()),
+            (Self::SAMPLES, samples),
+            (Self::SONGS, self.sets.first().map_or(Vec::new(), |songs| self.songs(songs))),
+        ])];
+        uploads.extend(self.sets.iter().skip(1).map(|songs| blocks(&[(Self::SONGS, self.songs(songs))])));
+
+        let mut rom = vec![0xEA; 0x8000];
+        for (i, upload) in uploads.iter().enumerate() {
+            let address = 0x8000 + (rom.len() % 0x8000) as u16;
+            let bank = (rom.len() / 0x8000) as u8;
+            let [low, high] = address.to_le_bytes();
+            // The game points at each one before sending it.
+            let code = [0xA9, low, 0x85, 0, 0xA9, high, 0x85, 1, 0xA9, bank, 0x85, 2];
+            rom[0x100 + i * 16..][..12].copy_from_slice(&code);
+            rom.extend(upload);
+        }
+        rom.resize(rom.len().next_multiple_of(0x8000), 0);
+        rom[0x7FC0..0x7FE0].fill(0);
+        rom[0x7FC0..0x7FD5].copy_from_slice(b"TEST CARD            ");
+        rom[0x7FDC..0x7FE0].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+        rom
+    }
+}
