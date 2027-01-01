@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use cartwright_core::*;
-use cartwright_exchange::{Style, midi};
+use cartwright_exchange::{Style, midi, sf2};
 use common::*;
 
 const FRAME: f64 = 59.7275;
@@ -113,6 +113,91 @@ fn song(instrument: u32, keys: &[u8]) -> Song {
         .map(|(i, key)| Note { start: i as u32 * 48, length: 40, key: *key, velocity: 127, instrument: None })
         .collect();
     song
+}
+
+fn everything(project: &Project) -> Vec<u8> {
+    sf2::export(project, &project.instruments.keys().copied().collect()).unwrap()
+}
+
+/// One second for each note, from here and from the other player.
+fn compare(instrument: u32, keys: &[u8]) -> Vec<(Audio, Audio)> {
+    compare_at(instrument, keys, 127)
+}
+
+fn compare_at(instrument: u32, keys: &[u8], velocity: u8) -> Vec<(Audio, Audio)> {
+    let project = project();
+    let mut song = song(instrument, keys);
+    song.tracks[0].notes.iter_mut().for_each(|note| note.velocity = velocity);
+    let midi = midi::export(&project, &song, Style::Standard).unwrap();
+    let seconds = keys.len() as f64;
+    let (here, there) =
+        (play_here(&project, &song, seconds), play_elsewhere(&everything(&project), &midi, seconds));
+    let second = RATE as usize;
+    here.chunks(second).zip(there.chunks(second)).map(|(a, b)| (a.to_vec(), b.to_vec())).collect()
+}
+
+#[test]
+fn other_software_hears_the_right_pitch() {
+    for (instrument, keys, expected) in [
+        (0, vec![48, 60, 67], vec![48, 60, 67]),
+        (1, vec![30, 36, 60, 77, 96], vec![36, 36, 60, 77, 96]),
+        (2, vec![48, 60, 83], vec![36, 48, 71]), // The wave channel plays an octave down.
+        (4, vec![40, 50], vec![72, 72]),
+    ] {
+        for ((here, there), key) in compare(instrument, &keys).into_iter().zip(expected) {
+            // Well inside the note, where its pitch is steady.
+            let (here, there) = (&here[4000..30000], &there[4000..30000]);
+            let hertz = |key: f64| 440.0 * ((key - 69.0) / 12.0).exp2();
+            for (who, audio) in [("here", here), ("there", there)] {
+                let at = |offset: f64| strength(audio, hertz(f64::from(key) + offset));
+                let near = [-0.3, 0.3, -1.0, 1.0].map(at);
+                assert!(near.iter().all(|s| *s < at(0.0)), "instrument {instrument} key {key} {who}");
+            }
+        }
+    }
+}
+
+#[test]
+fn other_software_hears_the_right_balance() {
+    // A player's overall volume is its own affair, but instruments should keep their
+    // balance with each other.
+    let ratio = |instrument, key| {
+        let (here, there) = compare(instrument, &[key]).remove(0);
+        loudness(&there[4000..30000]) / loudness(&here[4000..30000])
+    };
+    let sample = ratio(0, 60);
+    for (instrument, key) in [(1, 60), (1, 90), (2, 60), (3, 40), (3, 60), (3, 76), (4, 60), (5, 60)] {
+        let decibels = 20.0 * (ratio(instrument, key) / sample).log10();
+        assert!(decibels.abs() < 3.0, "instrument {instrument} key {key}: {decibels:.1} dB");
+    }
+}
+
+#[test]
+fn other_software_hears_the_same_fades() {
+    for instrument in [6, 7] {
+        // Chip envelopes are matched at everyday volumes.
+        let velocity = if instrument == 7 { 52 } else { 127 };
+        let (here, there) = compare_at(instrument, &[60], velocity).remove(0);
+        let shape = |audio: &[[f32; 2]]| -> Vec<f64> { audio.chunks(2205).map(loudness).collect() };
+        let (here, there) = (shape(&here), shape(&there));
+        let scale = there[2] / here[2];
+        for (i, (a, b)) in here.iter().zip(&there).enumerate().skip(1) {
+            let difference = (b / scale - a).abs() / here[1];
+            assert!(difference < 0.12, "instrument {instrument}, {} ms: {a} {}", i * 50, b / scale);
+        }
+    }
+}
+
+#[test]
+fn quiet_notes_stay_as_quiet() {
+    let project = project();
+    let mut song = song(0, &[60, 60]);
+    song.tracks[0].notes[1].velocity = 32;
+    let midi = midi::export(&project, &song, Style::Standard).unwrap();
+    let audio = play_elsewhere(&everything(&project), &midi, 2.0);
+    let second = RATE as usize;
+    let ratio = loudness(&audio[second + 4000..second + 30000]) / loudness(&audio[4000..30000]);
+    assert!((ratio - 32.0 / 127.0).abs() < 0.03, "{ratio}");
 }
 
 #[test]

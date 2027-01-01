@@ -3,9 +3,11 @@
 mod common;
 
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use cartwright_core::*;
-use cartwright_exchange::{Style, midi};
+use cartwright_exchange::{Style, midi, sf2};
 use cartwright_formats::{RomImage, detect};
 use common::*;
 
@@ -55,5 +57,42 @@ fn every_song_survives_midi() {
                 }
             }
         }
+    });
+}
+
+#[test]
+fn other_software_plays_the_same_music() {
+    for_each_game(|project| {
+        let font = sf2::export(project, &project.instruments.keys().copied().collect()).unwrap();
+        println!("{}: SF2 of {} KB", project.name, font.len() / 1024);
+        let music = |song: &Song| {
+            song.category == Category::Music && song.note_count() > 50 && song.duration() > 15.0
+        };
+        let songs: Vec<_> = project.songs.iter().filter(|(_, s)| music(s)).step_by(6).collect();
+        let (next, poor) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let work = || {
+            while let Some((id, song)) = songs.get(next.fetch_add(1, Relaxed)) {
+                // The console's clock runs a little slower than the tempo says.
+                let mut slowed = (*song).clone();
+                slowed
+                    .tempo
+                    .iter_mut()
+                    .for_each(|t| t.bpm *= project.driver.frame_rate / project.driver.frame_rate.round());
+                let midi = midi::export(project, &slowed, Style::Standard).unwrap();
+                let seconds = song.duration().min(20.0);
+                let (here, there) =
+                    (play_here(project, song, seconds), play_elsewhere(&font, &midi, seconds));
+                let pitch = likeness(&semitones(&here), &semitones(&there));
+                let curve = |audio: &[[f32; 2]]| audio.chunks(11_025).map(loudness).collect::<Vec<_>>();
+                let volume = likeness(&curve(&here), &curve(&there));
+                println!("{} {:>4} pitch {pitch:.3} volume {volume:.3}", project.name, id.0);
+                if pitch < 0.85 || volume < 0.98 {
+                    poor.lock().unwrap().push(id.0);
+                }
+            }
+        };
+        std::thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(work))));
+        let poor = poor.into_inner().unwrap();
+        assert!(poor.is_empty(), "{}: songs {poor:?} differ", project.name);
     });
 }

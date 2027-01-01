@@ -1,6 +1,7 @@
 //! Moves music between projects and other software.
 
 pub mod midi;
+pub mod sf2;
 
 use cartwright_core::InstrumentId;
 
@@ -39,8 +40,8 @@ impl Volumes {
     }
 }
 
-/// Bank and program under which an instrument is exported. A game's numbers stay the
-/// same in every song exported from it.
+/// Bank and program under which an instrument is exported. MIDI and SF2 files share
+/// this, so one SF2 of a whole game fits every song exported from it.
 pub fn preset(id: InstrumentId) -> Option<(u8, u8)> {
     let bank = u8::try_from(id.0 / 128).ok().filter(|bank| *bank < 128)?;
     Some((bank, (id.0 % 128) as u8))
