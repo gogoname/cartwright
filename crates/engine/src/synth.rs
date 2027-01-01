@@ -57,7 +57,7 @@ impl Synth {
         let output_rate = f64::from(output_rate.max(8000));
         let console: Box<dyn Console> = match profile.id.as_str() {
             "nitro" => Box::new(nitro::Nitro::new(profile, bank, sequence, output_rate, mode)),
-            "nspc" => Box::new(snes::Snes::new(profile, bank, sequence, output_rate, mode)),
+            "nspc" => Box::new(snes::Snes::<snes::Nspc>::new(profile, bank, sequence, output_rate, mode)),
             _ => Box::new(mp2k::Mp2k::new(profile, bank, sequence, output_rate, mode)),
         };
         Self {
