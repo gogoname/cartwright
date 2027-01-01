@@ -5,8 +5,7 @@ debug/
 *.rs.bk
 
 # ROMs
-/roms/*
-!/roms/README.md
+/roms/
 *.gba
 *.agb
 *.nds

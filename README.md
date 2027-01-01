@@ -113,8 +113,9 @@ music, and `Console` in `crates/engine` to play it.
 
     cargo test
 
-Tests build their own artificial ROMs. Any of your own games in `roms/` are checked
-too, with exact expectations for the games listed above. For SNES games the tests also
+Tests build their own artificial ROMs. To check your own
+games too, make a folder named `roms` here and put them in it, unzipped. There are
+exact expectations for the games listed above. For SNES games the tests also
 run the game's own driver, and compare every note and setting with Cartwright's. Git
 ignores that folder.
 
