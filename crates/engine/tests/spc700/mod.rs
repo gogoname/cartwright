@@ -16,6 +16,8 @@ pub struct Spc700 {
     pub key_on: u8,
     /// What the game has sent.
     pub ports: [u8; 4],
+    /// What it sends next, once the driver clears the ports to show it has read them.
+    pub reply: [u8; 4],
     a: u8,
     x: u8,
     y: u8,
@@ -32,6 +34,7 @@ impl Spc700 {
             dsp: [0; 128],
             key_on: 0,
             ports: [0; 4],
+            reply: [0; 4],
             a: 0,
             x: 0,
             y: 0,
@@ -62,7 +65,9 @@ impl Spc700 {
                 self.waited = true;
                 1
             }
-            0xFE | 0xFF => 0,
+            // For waiting on the chip, which takes no time here either.
+            0xFE => 1,
+            0xFF => 0,
             _ => self.ram[usize::from(at)],
         }
     }
@@ -76,6 +81,9 @@ impl Spc700 {
                     self.key_on |= value;
                 }
             }
+        }
+        if at == 0xF1 && value & 0x30 != 0 {
+            self.ports = std::mem::take(&mut self.reply);
         }
         // Ports the driver writes are not the ones it reads.
         self.ram[usize::from(at)] = value;

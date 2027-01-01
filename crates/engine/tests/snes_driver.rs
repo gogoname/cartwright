@@ -6,15 +6,17 @@ mod spc700;
 use std::path::Path;
 use std::sync::Arc;
 
-use cartwright_core::Project;
+use cartwright_core::{Project, Song, SongId, Track};
 use cartwright_engine::snes::{Trace, trace};
 use cartwright_engine::{Sequence, SoundBank};
-use cartwright_formats::snes::nspc::chip_memory;
+use cartwright_formats::snes::{nspc, square};
 use cartwright_formats::{RomImage, System, detect};
 use spc700::Spc700;
 
-/// Updates to compare, 500 a second.
-const UPDATES: usize = 500 * 60;
+/// Samples this slow can't be heard.
+const TOO_LOW: i32 = 0x10;
+/// Seconds of each song to compare.
+const SECONDS: f64 = 60.0;
 
 /// What the driver has told the chip after one update.
 struct Frame {
@@ -24,8 +26,9 @@ struct Frame {
     phase: u8,
 }
 
-fn run_driver(rom: &RomImage, song: cartwright_core::SongId) -> Vec<Frame> {
-    let chip = chip_memory(rom, song).expect("the song came from this ROM");
+/// Starts a song in Nintendo's driver, and gives where it keeps its `Frame::phase`.
+fn start_nspc(rom: &RomImage, song: SongId) -> (Spc700, usize) {
+    let chip = nspc::chip_memory(rom, song).expect("the song came from this ROM");
     let mut cpu = Spc700::new(chip.memory, chip.entry);
     for _ in 0..20 {
         cpu.run_frame();
@@ -36,8 +39,28 @@ fn run_driver(rom: &RomImage, song: cartwright_core::SongId) -> Vec<Frame> {
     }
     let (port, phase) = if chip.early { (2, 0x49) } else { (0, 0x51) };
     cpu.ports[port] = chip.song;
+    (cpu, phase)
+}
+
+/// The same for Square's.
+fn start_square(rom: &RomImage, song: SongId) -> (Spc700, usize) {
+    let (memory, entry) = square::chip_memory(rom, song).expect("the song came from this ROM");
+    let mut cpu = Spc700::new(memory, entry);
+    for _ in 0..20 {
+        cpu.run_frame();
+    }
+    // Play this song at full volume. The game would then send its data, but here it
+    // says at once that there's no more, as it's already in place.
+    cpu.ports = [0x10, song.0 as u8, 0xFF, 0];
+    cpu.reply = [1, 0xF0, 0, 0];
+    (cpu, 0x47)
+}
+
+fn run_driver(project: &Project, rom: &RomImage, song: SongId, updates: usize) -> Vec<Frame> {
+    let start = if project.driver.id == "square" { start_square } else { start_nspc };
+    let (mut cpu, phase) = start(rom, song);
     let mut frames = Vec::new();
-    while frames.len() < UPDATES + 500 {
+    while frames.len() < updates + 500 {
         cpu.key_on = 0;
         cpu.run_frame();
         frames.push(Frame { dsp: cpu.dsp, key_on: cpu.key_on, phase: cpu.ram[phase] });
@@ -61,12 +84,13 @@ struct Score {
     volume: i32,
 }
 
-fn compare(project: &Project, rom: &RomImage, id: cartwright_core::SongId, verbose: bool) -> Score {
+fn compare(project: &Project, rom: &RomImage, id: SongId, verbose: bool) -> Score {
     let song = &project.songs[&id];
     let bank = Arc::new(SoundBank::new(project));
     let sequence = Arc::new(Sequence::new(project, song, &bank));
-    let real = run_driver(rom, id);
-    let ours = |phase| trace(&project.driver, bank.clone(), sequence.clone(), UPDATES, phase);
+    let updates = (project.driver.frame_rate * SECONDS) as usize;
+    let real = run_driver(project, rom, id, updates);
+    let ours = |phase| trace(&project.driver, bank.clone(), sequence.clone(), updates, phase);
 
     // Find the driver's first tick of the song by counting back from its first note.
     let started = |t: &Trace| t.voices.iter().any(|v| v.started);
@@ -80,16 +104,15 @@ fn compare(project: &Project, rom: &RomImage, id: cartwright_core::SongId, verbo
         let mine: Vec<usize> = ticks.iter().copied().filter(|t| t + late <= sounding).collect();
         let Some(start) = mine.len().checked_sub(before as usize).and_then(|i| mine.get(i)) else { continue };
         let trace = ours(real[*start].phase);
-        let found = score(&trace, &real[*start..], late, song.tracks.len(), false);
+        let found = score(&trace, &real[*start..], late, song, false);
         if found.wrong_notes < best.wrong_notes {
-            best =
-                if verbose { score(&trace, &real[*start..], late, song.tracks.len(), true) } else { found };
+            best = if verbose { score(&trace, &real[*start..], late, song, true) } else { found };
         }
     }
     best
 }
 
-fn score(ours: &[Trace], real: &[Frame], late: usize, tracks: usize, verbose: bool) -> Score {
+fn score(ours: &[Trace], real: &[Frame], late: usize, song: &Song, verbose: bool) -> Score {
     let mut score = Score::default();
     let mut shown = [0; 4];
     let mut show = |kind: usize, text: std::fmt::Arguments| {
@@ -121,7 +144,18 @@ fn score(ours: &[Trace], real: &[Frame], late: usize, tracks: usize, verbose: bo
             let pitch = register(2) | (register(3) & 0x3F) << 8;
             let volume = [0, 1].map(|r| i32::from(frame.dsp[v << 4 | r] as i8));
             score.values += 1;
-            if voice.pitch != pitch {
+            let speed = frame.dsp[0x6C] & 0x1F;
+            let noise = (frame.dsp[0x3D] >> v & 1 != 0).then_some(speed);
+            if voice.noise != noise {
+                score.far += 1;
+                show(
+                    1,
+                    format_args!(
+                        "{i} (tick {}) voice {v}: noise {:?} not {noise:?}",
+                        trace.ticks, voice.noise
+                    ),
+                );
+            } else if voice.pitch != pitch && noise.is_none() && pitch >= TOO_LOW {
                 score.wrong_pitches += 1;
                 let apart = (1200.0 * (f64::from(voice.pitch) / f64::from(pitch)).log2()).abs();
                 score.cents = score.cents.max(apart);
@@ -152,15 +186,20 @@ fn score(ours: &[Trace], real: &[Frame], late: usize, tracks: usize, verbose: bo
                 }
             }
         }
-        // Unused voices don't matter, nor does anything else while it's silent. The
-        // driver also waits for the chip before it changes the delay.
-        let used = ((1u32 << tracks) - 1) as u8;
+        // Nothing else matters while the echo is silent, nor do voices that the song
+        // doesn't use, or is done with. The driver also waits for the chip before it
+        // changes the delay.
+        let playing = |t: &Track| t.loop_range.is_some() || trace.ticks < t.end;
+        let used = song.tracks.iter().enumerate().filter(|(_, t)| playing(t));
+        let used = used.fold(0, |used, (i, _)| used | 1u8 << i);
         let [left, right, feedback, sent] = [0x2C, 0x3C, 0x0D, 0x4D].map(|r| real[i + late].dsp[r]);
         let echo = [left, right, feedback, sent & used];
-        if trace.echo != echo && [left, right] != [0, 0] {
+        let mut told = trace.echo;
+        told[3] &= used;
+        if told != echo && [left, right] != [0, 0] {
             score.wrong_echo += 1;
-            if last_echo.replace((trace.echo, echo)) != Some((trace.echo, echo)) {
-                show(3, format_args!("{i} (tick {}): echo {:x?} not {echo:x?}", trace.ticks, trace.echo));
+            if last_echo.replace((told, echo)) != Some((told, echo)) {
+                show(3, format_args!("{i} (tick {}): echo {:x?} not {echo:x?}", trace.ticks, told));
             }
         }
     }
@@ -187,13 +226,20 @@ fn plays_like_the_real_driver() {
                     return;
                 };
                 let project = driver.extract(&rom, &candidate, &mut |_| {}).unwrap();
-                let check = |id: cartwright_core::SongId| {
+                let check = |id: SongId| {
                     let score = compare(&project, &rom, id, only.is_some());
                     println!("{} {}: {score:?}", rom.title, id.0);
                     assert!(score.wrong_notes <= 1 && score.wrong_echo == 0, "song {}: {score:?}", id.0);
-                    // One song in Super Metroid changes its volume under held notes, which
-                    // the driver only notices at the next ones.
-                    let share = if id.0 == 2005 { 0.06 } else { 0.01 };
+                    let share = match (project.driver.id.as_str(), id.0) {
+                        // This one in Super Metroid changes its volume under held notes,
+                        // which the driver only notices at the next ones.
+                        ("nspc", 2005) => 0.06,
+                        // Sound effects in Final Fantasy III. Most sway or rise without
+                        // ever repeating, so they can't match once ours loop. The fourth
+                        // bends past the chip's highest pitch.
+                        ("square", 30 | 57 | 64 | 60 | 73) => 0.5,
+                        _ => 0.01,
+                    };
                     assert!(score.far as f64 <= share * score.values as f64, "song {}: {score:?}", id.0);
                 };
                 let songs: Vec<_> =
