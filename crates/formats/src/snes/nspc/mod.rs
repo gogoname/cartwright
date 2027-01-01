@@ -35,6 +35,8 @@ const OUTPUT_RATE: u32 = 32_000;
 /// 24, a typical tempo above this would be faster than any normal music.
 const FASTEST_USUAL_TEMPO: u8 = 44;
 const PAN_POSITIONS: usize = 21;
+/// Fades can go this far past either side.
+const PAN_OVERSHOOT: i32 = 7;
 
 pub struct Nspc;
 
@@ -303,6 +305,11 @@ fn profile(
 ) -> DriverProfile {
     let bytes =
         |at: u16, count: usize| (0..count as u16).map(|i| memory.u8(at.wrapping_add(i))).collect::<Vec<u8>>();
+    let mut pan = bytes(found.pan, PAN_POSITIONS + 1);
+    let overshoot = if found.loose_fades { PAN_OVERSHOOT } else { 0 };
+    if overshoot > 0 {
+        pan.extend(bytes(found.pan.wrapping_add(0xFF), 2));
+    }
     let filters = filters.max(if found.early { 2 } else { 4 });
     let filter =
         |i: u16| std::array::from_fn(|k| memory.u8(found.filters.wrapping_add(i * 8 + k as u16)) as i8);
@@ -321,7 +328,7 @@ fn profile(
         default_reverb: 0,
         params: vec![
             spec(Param::Volume, 0, 255, 255),
-            spec(Param::Pan, -64, 63, 0),
+            spec(Param::Pan, -64 - overshoot, 63 + overshoot, 0),
             spec(Param::PitchBend, -sequence::MAX_BEND - 1, sequence::MAX_BEND, 0),
             spec(Param::BendRange, 0, 127, sequence::BEND_RANGE),
             spec(Param::Tune, 0, 255, 0),
@@ -329,6 +336,7 @@ fn profile(
             spec(Param::LfoSpeed, 0, 255, 0),
             spec(Param::LfoDelay, 0, 255, 0),
             spec(Param::LfoFade, 0, 255, 0),
+            spec(Param::Stall, 0, 1, 0),
             spec(Param::TremoloDepth, 0, 255, 0),
             spec(Param::TremoloSpeed, 0, 255, 0),
             spec(Param::TremoloDelay, 0, 255, 0),
@@ -345,7 +353,7 @@ fn profile(
             early: found.early,
             main_volume: found.main_volume,
             velocities: bytes(found.velocities, 16),
-            pan: bytes(found.pan, PAN_POSITIONS),
+            pan,
             echo_filters: (0..filters as u16).map(filter).collect(),
         }),
     }

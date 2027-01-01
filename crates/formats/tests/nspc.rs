@@ -87,7 +87,7 @@ fn fades_are_written_step_by_step() {
     assert_eq!(points(track, Pan), [(0, 0), (1, -64)]);
     assert_eq!(points(track, Surround), [(0, 1)]);
     // Up two semitones after two ticks, in two steps.
-    assert_eq!(points(track, PitchBend), [(0, 0), (2, 0), (3, 256), (4, 512)]);
+    assert_eq!(points(track, PitchBend), [(0, 0), (2, 0), (3, 256), (4, 482)]);
     for (param, value) in [(MasterVolume, 90), (Tune, 30), (LfoDelay, 1), (LfoSpeed, 2), (ModDepth, 3)] {
         assert_eq!(points(track, param), [(0, value)], "{param:?}");
     }

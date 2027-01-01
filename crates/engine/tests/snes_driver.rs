@@ -128,7 +128,9 @@ fn score(ours: &[Trace], real: &[Frame], late: usize, song: &Song, verbose: bool
         for (v, voice) in trace.voices.iter().enumerate() {
             let real_start = started.key_on >> v & 1 != 0;
             score.notes += usize::from(real_start);
-            if voice.started != real_start {
+            // Notes of instruments that don't exist make no sound in the game either.
+            let silent = started.dsp[v << 4 | 2] == 0 && started.dsp[v << 4 | 3] == 0;
+            if voice.started != real_start && !silent {
                 score.wrong_notes += 1;
                 show(
                     0,

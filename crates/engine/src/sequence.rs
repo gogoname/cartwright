@@ -104,14 +104,25 @@ impl Sequence {
                     let index = change.instrument.and_then(|id| bank.index(id));
                     events.push((change.tick, Event::Instrument(index)));
                 }
+                let stalled = track.automation.get(&Param::Stall).map_or(&[][..], Vec::as_slice);
+                let stalls = |tick| stalled.binary_search_by_key(&tick, |p| p.tick).is_ok();
                 for (param, lane) in &track.automation {
-                    events.extend(lane.iter().map(|p| (p.tick, Event::Param(*param, p.value))));
+                    // This has to be known before the tick begins.
+                    let early = u32::from(*param == Param::Stall);
+                    let sent = lane.iter().filter(|p| p.tick >= early);
+                    events.extend(sent.map(|p| (p.tick - early, Event::Param(*param, p.value))));
                     if glides && matches!(param, Param::Pan | Param::PitchBend) {
                         // Changes on every tick are one movement, unless a note begins.
-                        let steps = lane.windows(2).filter(|w| w[1].tick == w[0].tick + 1);
                         let begins = |tick| track.notes.binary_search_by_key(&tick, |n| n.start).is_ok();
-                        let steps = steps.filter(|w| *param == Param::Pan || !begins(w[1].tick));
-                        events.extend(steps.map(|w| (w[0].tick, Event::Glide(*param, w[1].value))));
+                        let steps = lane.windows(2).filter(|w| *param == Param::Pan || !begins(w[1].tick));
+                        for (from, to) in steps.map(|w| (w[0].tick, w[1])) {
+                            // While a slide stalls, the driver goes through the same step twice.
+                            let stalls = *param == Param::PitchBend && stalls(from + 1);
+                            let length = if stalls { 2 } else { 1 };
+                            if to.tick == from + length {
+                                events.extend((from..to.tick).map(|t| (t, Event::Glide(*param, to.value))));
+                            }
+                        }
                     }
                 }
                 for note in &track.notes {

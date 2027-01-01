@@ -10,6 +10,7 @@ use super::{Driver, Start, TrackState};
 const LOWEST_KEY: i32 = 24;
 /// Highest key, in 1/256 semitones, that the driver can work out.
 const HIGHEST: i32 = 0x53FF;
+const OCTAVES: i32 = 7;
 /// The chip's pitch for each semitone of the highest octave, and the next.
 const PITCHES: [i32; 13] =
     [0x10BE, 0x11BC, 0x12CA, 0x13E8, 0x1518, 0x1658, 0x17AC, 0x1916, 0x1A94, 0x1C28, 0x1DD4, 0x1F9A, 0x217C];
@@ -51,6 +52,7 @@ pub struct Track {
     pan_step: i32,
     surround: i32,
     bend: i32,
+    /// In 1/256 semitones, unlike the bend.
     bend_step: i32,
     bend_range: i32,
     tune: i32,
@@ -60,6 +62,8 @@ pub struct Track {
     vibrato_fade: i32,
     /// The depth now, which grows during a note. Carries over to the next.
     vibrato_now: i32,
+    /// The vibrato stands still on the next tick. Slides have no point there.
+    stalled: bool,
     tremolo_delay: i32,
     tremolo_speed: i32,
     tremolo_depth: i32,
@@ -67,12 +71,12 @@ pub struct Track {
 
 /// The driver's pan for one of ours, exact for its 21 positions.
 fn driver_pan(value: i32) -> i32 {
-    if value >= 63 {
+    if value == 63 {
         return 0;
     }
     let pan = 10 * 256 - value * 40;
     let whole = (pan + 128) >> 8;
-    if (pan - (whole << 8)).abs() <= 20 { whole << 8 } else { pan }.clamp(0, 20 * 256)
+    if (pan - (whole << 8)).abs() <= 20 { whole << 8 } else { pan }.clamp(-255, 21 * 256 - 1)
 }
 
 impl Track {
@@ -88,6 +92,7 @@ impl Track {
             Param::LfoSpeed => self.vibrato_speed = value,
             Param::ModDepth => (self.vibrato_depth, self.vibrato_now) = (value, value),
             Param::LfoFade => self.vibrato_fade = value,
+            Param::Stall => self.stalled = value != 0,
             Param::TremoloDelay => self.tremolo_delay = value,
             Param::TremoloSpeed => self.tremolo_speed = value,
             Param::TremoloDepth => self.tremolo_depth = value,
@@ -160,7 +165,10 @@ impl Driver for Nspc {
             echo_filters: Vec::new(),
         });
         // Never trust a project file to be complete.
-        tables.pan.resize(22, 0x7F);
+        if tables.pan.len() < 22 {
+            tables.pan.resize(22, 0x7F);
+        }
+        tables.pan.resize(24, 0);
         Self { tables, master: 0 }
     }
 
@@ -176,12 +184,15 @@ impl Driver for Nspc {
         if param == Param::Pan {
             track.pan_step = driver_pan(next) - track.pan;
         } else {
-            track.bend_step = next - track.bend;
+            // The short way round, as keys wrap in two bytes.
+            track.bend_step = track.bent(next).wrapping_sub(track.bent(track.bend)) as i16 as i32;
         }
     }
 
     fn resume(track: &mut Track, before: &Track) {
         track.vibrato_now = before.vibrato_now.min(track.vibrato_depth);
+        // Meant for one tick only, which may be long gone.
+        track.stalled = before.stalled;
         // Moves in the middle of a tick go on, unless this edit changed them.
         if track.pan == before.pan {
             track.pan_step = before.pan_step;
@@ -207,6 +218,9 @@ impl Driver for Nspc {
 
     fn begin_tick(track: &mut Track, voices: &mut [Voice<Note>], index: usize) {
         (track.pan_step, track.bend_step) = (0, 0);
+        if std::mem::take(&mut track.stalled) {
+            return;
+        }
         for voice in voices.iter_mut().filter(|v| v.active() && usize::from(v.track) == index) {
             Self::step_modulation(&mut voice.note, track);
         }
@@ -227,15 +241,16 @@ impl Driver for Nspc {
             let loudness = self.tables.loudness(note, track, self.master, between);
             let pan = track.pan + part(track.pan_step);
             for (side, pan) in [pan, 20 * 256 - pan].into_iter().enumerate() {
-                let pan = pan.clamp(0, 20 * 256);
-                let place = (pan >> 8) as usize;
+                let pan = pan.clamp(-256, 21 * 256 - 1);
+                // Just below 0 is kept after the others.
+                let place = if pan < 0 { 22 } else { (pan >> 8) as usize };
                 let [low, high] = [place, place + 1].map(|i| i32::from(self.tables.pan[i]));
-                let share = low + times(high - low, pan & 0xFF);
-                let volume = times(share, loudness);
+                let share = (low + times((high - low) & 0xFF, pan & 0xFF)) & 0xFF;
+                let volume = i32::from(times(share, loudness) as u8 as i8);
                 voice.volume[side] = if track.surround >> side & 1 != 0 { -volume } else { volume };
             }
 
-            let mut pitch = note.key + track.bent(track.bend) + part(track.bent(track.bend_step));
+            let mut pitch = note.key + track.bent(track.bend) + part(track.bend_step);
             if track.vibrato_now > 0 && note.vibrato_wait == track.vibrato_delay {
                 let phase =
                     note.vibrato_phase + between.map_or(0, |now| times(track.vibrato_speed & 0xFF, now));
@@ -245,7 +260,7 @@ impl Driver for Nspc {
                 let bend = if depth >= 0xF1 { (depth & 15) * wave } else { times(depth, wave) };
                 pitch += if phase & 0x80 != 0 { -bend } else { bend };
             }
-            voice.pitch = self.tables.pitch(pitch.clamp(0, HIGHEST), note.tuning);
+            voice.pitch = self.tables.pitch(pitch, note.tuning);
         }
     }
 }
@@ -284,6 +299,12 @@ impl Sums for SnesTables {
 
     /// The chip's pitch for a key in 1/256 semitones.
     fn pitch(&self, mut key: i32, tuning: i32) -> i32 {
+        if self.early {
+            key = key.clamp(0, HIGHEST);
+        } else {
+            // Keys wrap around in two bytes, so that the lowest count as the highest.
+            key &= 0xFFFF;
+        }
         // High and low keys are stretched a little, as pianos are tuned.
         let whole = key >> 8;
         if whole >= 0x34 {
@@ -291,9 +312,16 @@ impl Sums for SnesTables {
         } else if whole < 0x13 {
             key += (whole - 0x13) * 2;
         }
-        if key < 0 {
-            // The lowest key slips below what the driver can work out.
-            return 0;
+        if self.early {
+            if key < 0 {
+                // The lowest key slips below what the driver can work out.
+                return 0;
+            }
+        } else {
+            key &= 0x7FFF;
+            if key >= OCTAVES * 12 * 256 {
+                return 0;
+            }
         }
         let (whole, part) = (key >> 8, key & 0xFF);
         let of = |key: i32| (PITCHES[(key % 12) as usize], (6 - key / 12).max(0));

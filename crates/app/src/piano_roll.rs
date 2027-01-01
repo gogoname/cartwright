@@ -78,6 +78,7 @@ impl Lane {
                 Param::EchoFeedback => "Echo feedback",
                 Param::EchoFilter => "Echo filter",
                 Param::PitchModulation => "Follow track before",
+                Param::Stall => "Stall vibrato and slides",
             },
         }
     }

@@ -32,6 +32,8 @@ pub(crate) struct Driver {
     /// High byte of the sample list's address.
     pub samples: u8,
     pub main_volume: u8,
+    /// Fades of volume and pan stop a little before their target, or after.
+    pub loose_fades: bool,
 }
 
 impl Driver {
@@ -58,6 +60,9 @@ impl Driver {
             filters,
             samples: 0,
             main_volume: 0,
+            // An extra OR $5E,$47 before the sum overwrites the flag that says a fade
+            // is on its last step.
+            loose_fades: find(memory, pattern!(0x09 _ _ 0xDA 0x14 0xDA 0x16)).is_some(),
         };
         if let Some(songs) = standard {
             // MUL YA; MOVW $14,YA; CLRC; ADC $14,#low; ADC $15,#high

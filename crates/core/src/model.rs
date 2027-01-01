@@ -76,7 +76,8 @@ pub struct SnesTables {
     pub main_volume: u8,
     /// The 16 loudnesses songs choose between, 0 to 255.
     pub velocities: Vec<u8>,
-    /// Loudness of one side for each pan position, 0 to 127.
+    /// Loudness of one side for each pan position, 0 to 127. Then what the driver
+    /// finds past the end, and on both sides of a position just below 0.
     pub pan: Vec<u8>,
     /// Tone filters for the echo.
     pub echo_filters: Vec<[i8; 8]>,
@@ -149,6 +150,9 @@ pub enum Param {
     EchoFilter,
     /// 1 makes the pitch follow the sound of the track before.
     PitchModulation,
+    /// Keeps vibrato and slides where they are on this one tick, as some drivers do
+    /// while they read that a note goes on.
+    Stall,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

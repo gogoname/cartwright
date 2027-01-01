@@ -24,6 +24,7 @@ pub(super) const FIRST_DRUM_KEY: u8 = 36;
 /// Pitch bends count in 1/256 semitones with this range.
 pub(super) const BEND_RANGE: i32 = 32;
 pub(super) const MAX_BEND: i32 = BEND_RANGE * 256 - 1;
+const WIDEST_BEND: i32 = 127;
 /// The driver counts 500 times a second, adding the tempo each time, and a tick
 /// passes every 256.
 const TICKS_PER_MINUTE: f64 = 500.0 * 60.0 / 256.0;
@@ -191,13 +192,14 @@ impl Fade {
         self.target = target;
     }
 
-    /// Whether it moved.
-    fn advance(&mut self) -> bool {
+    /// Whether it moved. Some drivers forget to end exactly on the target.
+    fn advance(&mut self, exact: bool) -> bool {
         if self.left == 0 {
             return false;
         }
         self.left -= 1;
-        self.value = if self.left == 0 { i32::from(self.target) << 8 } else { self.value + self.step };
+        self.value =
+            if exact && self.left == 0 { i32::from(self.target) << 8 } else { self.value + self.step };
         true
     }
 }
@@ -240,6 +242,14 @@ struct Voice {
     held: Option<usize>,
     loudness: u8,
     key: i32,
+    /// Fine tuning, as set last and as the note began with.
+    tune: u8,
+    key_tune: u8,
+    vibrato: bool,
+    /// Whether a note has begun since the last rest.
+    fading: bool,
+    /// Ticks on which vibrato and slides stand still.
+    stalls: BTreeSet<u32>,
     /// How far the note is bent, in 1/256 semitones, and where the slide is going.
     bend: i32,
     bend_step: i32,
@@ -291,6 +301,11 @@ pub(super) fn parse(memory: &Memory, driver: &Driver, order: u16) -> Song {
         held: None,
         loudness: 0,
         key: 0,
+        tune: 0,
+        key_tune: 0,
+        vibrato: false,
+        fading: false,
+        stalls: BTreeSet::new(),
         bend: 0,
         bend_step: 0,
         bend_left: 0,
@@ -482,13 +497,13 @@ impl Player<'_> {
                 self.sustain(index);
             }
         }
-        if self.tempo.advance() {
+        if self.tempo.advance(true) {
             self.note_tempo();
         }
         let speaker = self.speaker;
         for (echo, param) in self.echo.iter_mut().zip([Param::EchoLeft, Param::EchoRight]) {
             let before = *echo;
-            if echo.advance() {
+            if echo.advance(true) {
                 if self.driver.early && echo.left == 0 {
                     // The first version forgets the last step.
                     echo.value = before.whole() << 8;
@@ -497,11 +512,12 @@ impl Player<'_> {
                 self.voices[speaker].track.set(param, self.tick, value);
             }
         }
-        if self.master.advance() {
+        if self.master.advance(true) {
             self.voices[speaker].track.set(Param::MasterVolume, self.tick, self.master.whole());
         }
+        let exact = !self.driver.loose_fades;
         for voice in self.voices.iter_mut().filter(|v| v.active) {
-            if voice.volume.advance() | voice.pan.advance() {
+            if voice.volume.advance(exact) | voice.pan.advance(exact) {
                 voice.write_levels(self.tick);
             }
         }
@@ -587,12 +603,16 @@ impl Player<'_> {
             }
             PanFade => voice.pan.start(a, b),
             Vibrato => {
+                voice.vibrato = c > 0;
                 set(Param::LfoDelay, a.into());
                 set(Param::LfoSpeed, b.into());
                 set(Param::ModDepth, c.into());
                 set(Param::LfoFade, 0);
             }
-            VibratoOff => set(Param::ModDepth, 0),
+            VibratoOff => {
+                voice.vibrato = false;
+                set(Param::ModDepth, 0);
+            }
             VibratoFade => set(Param::LfoFade, a.into()),
             Tremolo => {
                 voice.tremolo = c > 0;
@@ -610,7 +630,10 @@ impl Player<'_> {
             }
             VolumeFade => voice.volume.start(a, b),
             Transpose => voice.baked.transpose = a,
-            Tune => set(Param::Tune, a.into()),
+            Tune => {
+                voice.tune = a;
+                set(Param::Tune, a.into());
+            }
             SlideTo => voice.baked.slide = (b != 0).then_some((b, a, c, true)),
             SlideFrom => voice.baked.slide = (b != 0).then_some((b, a, c, false)),
             SlideOff => voice.baked.slide = None,
@@ -678,6 +701,15 @@ impl Player<'_> {
         let tick = self.tick;
         let (tie, rest) = (self.dialect.tie, self.dialect.rest);
         if byte == tie || byte == rest {
+            // A rest lets the note before fade out, so that counts too.
+            let voice = &mut self.voices[index];
+            if !self.driver.early && voice.fading && (voice.vibrato || voice.bend_left > 0) {
+                voice.track.set(Param::Stall, tick, 1);
+                voice.stalls.insert(tick);
+            }
+            voice.fading &= byte == tie;
+        }
+        if byte == tie || byte == rest {
             return;
         }
         let transpose = self.transpose;
@@ -731,6 +763,8 @@ impl Player<'_> {
         voice.loudness = voice.baked.velocity;
         voice.write_levels(tick);
         voice.key = sounding;
+        voice.key_tune = voice.tune;
+        voice.fading = true;
         if voice.bend_range != BEND_RANGE {
             voice.bend_range = BEND_RANGE;
             voice.track.set(Param::BendRange, tick, BEND_RANGE);
@@ -741,8 +775,13 @@ impl Player<'_> {
         if let Some((length, delay, distance, to)) = voice.baked.slide {
             let distance = i32::from(distance as i8);
             voice.bend = if to { 0 } else { -distance << 8 };
-            voice.bend_target = if to { distance << 8 } else { 0 };
-            voice.bend_step = slope((voice.bend_target - voice.bend) >> 8, length);
+            if self.driver.early {
+                voice.bend_target = if to { distance << 8 } else { 0 };
+                voice.bend_step = slope((voice.bend_target - voice.bend) >> 8, length);
+            } else {
+                let first = voice.key_now();
+                voice.slide_to(first.wrapping_add(distance as u8) & 0x7F, length);
+            }
             voice.bend_left = length;
             voice.bend_delay = delay;
             if delay == 0 {
@@ -802,9 +841,14 @@ impl Player<'_> {
         let [delay, length, target] = [0; 3].map(|_: u8| self.byte(index));
         let voice = &mut self.voices[index];
         let shift = self.transpose.wrapping_add(voice.baked.transpose);
-        let target = i32::from(target.wrapping_add(shift) & 0x7F) - voice.key;
-        voice.bend_target = target << 8;
-        voice.bend_step = slope(target - (voice.bend >> 8), length);
+        let target = target.wrapping_add(shift) & 0x7F;
+        if self.driver.early {
+            let target = i32::from(target) - voice.key;
+            voice.bend_target = target << 8;
+            voice.bend_step = slope(target - (voice.bend >> 8), length);
+        } else {
+            voice.slide_to(target, length);
+        }
         voice.bend_left = length;
         voice.bend_delay = delay;
         if delay == 0 {
@@ -871,7 +915,11 @@ impl Player<'_> {
                     let points = thin(
                         points,
                         restart,
-                        if param == Param::PitchBend { &voice.bend_starts } else { &never },
+                        match param {
+                            Param::PitchBend => &voice.bend_starts,
+                            Param::Stall => &voice.stalls,
+                            _ => &never,
+                        },
                     )
                     .into_iter();
                     (param, points.map(|(tick, value)| Point { tick, value }).collect::<Vec<_>>())
@@ -889,6 +937,21 @@ impl Player<'_> {
 }
 
 impl Voice {
+    /// The note's key as it's bent now. The driver has one byte for it.
+    fn key_now(&self) -> u8 {
+        (self.key + ((self.bend + i32::from(self.key_tune)) >> 8)) as u8
+    }
+
+    /// Bends the note to a key. Ones below the lowest count as very high here, so
+    /// from there it goes all the way down. The fine tuning is lost at the end.
+    fn slide_to(&mut self, target: u8, length: u8) {
+        let now = self.key_now();
+        let distance = i32::from(target) - i32::from(now);
+        let from = self.key + ((self.bend + i32::from(self.key_tune)) >> 8);
+        self.bend_target = ((from - self.key + distance) << 8) - i32::from(self.key_tune);
+        self.bend_step = slope(distance, length);
+    }
+
     /// Writes down the volume and pan. The loudness belongs to notes, but may also
     /// change during one, which is written as a change in volume.
     fn write_levels(&mut self, tick: u32) {
@@ -926,16 +989,24 @@ impl Voice {
 
     /// Some notes slide further than bends usually reach.
     fn make_room(&mut self, tick: u32) {
-        let far = self.bend.abs().max(self.bend_target.abs()) > MAX_BEND;
-        if far && self.bend_range == BEND_RANGE {
-            self.bend_range = BEND_RANGE * 2;
+        let furthest = self.bend.abs().max(self.bend_target.abs());
+        let needed = match furthest {
+            0..=MAX_BEND => BEND_RANGE,
+            _ if furthest <= MAX_BEND * 2 => BEND_RANGE * 2,
+            _ => WIDEST_BEND,
+        };
+        if needed > self.bend_range {
+            self.bend_range = needed;
             self.track.set(Param::BendRange, tick, self.bend_range);
             self.write_bend(tick);
         }
     }
 
     fn write_bend(&mut self, tick: u32) {
-        let value = self.bend * BEND_RANGE / self.bend_range;
+        // Keys wrap around in the driver, so a bend that goes too far down is as good
+        // as one from above.
+        let bend = self.bend as i16;
+        let value = i32::from(bend) * BEND_RANGE / self.bend_range;
         self.track.set(Param::PitchBend, tick, value.clamp(-MAX_BEND, MAX_BEND));
     }
 
@@ -979,7 +1050,9 @@ fn thin<T: Copy + PartialEq>(
 /// The driver counts from 0 at the right to 20 at the left; songs here from -64 at
 /// the left to 63 at the right.
 fn pan(value: i32) -> i32 {
-    ((f64::from(10 * 256 - value) / 40.0).round() as i32).clamp(-64, 63)
+    let pan = (f64::from(10 * 256 - value) / 40.0).round() as i32;
+    // Fades may overshoot either side.
+    if (0..=20 * 256).contains(&value) { pan.clamp(-64, 63) } else { pan }
 }
 
 pub(super) fn tempo_points(tempo: &[(u32, u8)], ticks_per_quarter: u16) -> Vec<TempoPoint> {
