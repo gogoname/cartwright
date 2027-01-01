@@ -6,11 +6,12 @@ use std::path::Path;
 use cartwright_core::*;
 use cartwright_formats::{RomImage, detect};
 
+/// Finds a game by its code, or by its title if it has no code.
 fn extract(game: &str) -> Option<Project> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../roms");
     for entry in std::fs::read_dir(folder).ok()?.flatten() {
         let Ok(rom) = RomImage::open(&entry.path()) else { continue };
-        if rom.game_code == game {
+        if rom.game_code == game || rom.title == game {
             let (driver, candidate) = detect(&rom).expect("driver not detected");
             return Some(driver.extract(&rom, &candidate, &mut |_| {}).unwrap());
         }
@@ -91,4 +92,33 @@ fn pokemon_platinum() {
     assert_eq!(named("SEQ_PV001").category, Category::SoundEffect);
     let unexpected = |w: &&String| !w.contains("doesn't exist") && !w.contains("one version of each");
     assert_eq!(project.warnings.iter().filter(unexpected).count(), 0, "{:?}", project.warnings);
+}
+
+fn durations(project: &Project) -> Vec<(u32, u32)> {
+    project.songs.iter().map(|(id, song)| (id.0, song.duration().round() as u32)).collect()
+}
+
+#[test]
+fn a_link_to_the_past() {
+    let Some(project) = extract("THE LEGEND OF ZELDA") else { return };
+    assert_eq!(project.warnings, Vec::<String>::new());
+    assert_eq!(project.songs.len(), 33);
+    // The game's three sets of songs: for outdoors, dungeons and the ending.
+    let first = |low: u32| durations(&project).into_iter().filter(|s| s.0 / 100 == low).count();
+    assert_eq!([0, 1, 2].map(first), [15, 3, 15]);
+}
+
+#[test]
+fn super_mario_world() {
+    let Some(project) = extract("SUPER MARIOWORLD") else { return };
+    assert_eq!(project.warnings, Vec::<String>::new());
+    assert_eq!(project.songs.len(), 40);
+}
+
+#[test]
+fn super_metroid() {
+    let Some(project) = extract("Super Metroid") else { return };
+    assert_eq!(project.warnings, Vec::<String>::new());
+    assert_eq!(project.songs.len(), 41);
+    assert!(project.songs.values().all(|song| song.note_count() > 0));
 }

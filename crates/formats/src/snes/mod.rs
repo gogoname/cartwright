@@ -1,5 +1,4 @@
-// The sound drivers will use this.
-#[allow(dead_code)]
+pub mod nspc;
 mod upload;
 
 use crate::rom::{RomImage, System};

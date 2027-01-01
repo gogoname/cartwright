@@ -63,6 +63,23 @@ pub struct DriverProfile {
     /// 0 to 127, used by songs that don't set their own.
     pub default_reverb: u8,
     pub params: Vec<ParamSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snes: Option<SnesTables>,
+}
+
+/// What differs between SNES games that share Nintendo's driver.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SnesTables {
+    /// The first version of the driver, which rounds some things differently.
+    pub early: bool,
+    /// The sound chip's main volume, 0 to 127.
+    pub main_volume: u8,
+    /// The 16 loudnesses songs choose between, 0 to 255.
+    pub velocities: Vec<u8>,
+    /// Loudness of one side for each pan position, 0 to 127.
+    pub pan: Vec<u8>,
+    /// Tone filters for the echo.
+    pub echo_filters: Vec<[i8; 8]>,
 }
 
 /// Range of an automation parameter, in the driver's native units.
@@ -110,6 +127,24 @@ pub enum Param {
     Decay,
     Sustain,
     Release,
+    /// Ticks over which a note's vibrato grows to its full depth.
+    LfoFade,
+    /// A regular wobble in volume.
+    TremoloDepth,
+    TremoloSpeed,
+    TremoloDelay,
+    /// Turns the wave upside down on the left (1), the right (2) or both (3).
+    Surround,
+    /// 1 sends the track to the echo. The other echo settings are for the whole
+    /// song, from any track.
+    EchoSend,
+    EchoLeft,
+    EchoRight,
+    /// In steps of 16 ms.
+    EchoDelay,
+    EchoFeedback,
+    /// Which of [`SnesTables::echo_filters`] to use.
+    EchoFilter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -519,7 +519,7 @@ impl App {
             Action::OpenDialog => {
                 let chosen = rfd::FileDialog::new()
                     .set_title("Open a ROM or project")
-                    .add_filter("ROMs and projects", &["gba", "agb", "nds", "bin", EXTENSION])
+                    .add_filter("ROMs and projects", &["gba", "agb", "nds", "sfc", "smc", "bin", EXTENSION])
                     .add_filter("All files", &["*"])
                     .pick_file();
                 if let Some(path) = chosen {
@@ -939,7 +939,9 @@ impl App {
             ui.add_space(ui.available_height() * 0.35);
             ui.label(RichText::new("Open a game to hear its music").size(24.0));
             ui.add_space(6.0);
-            ui.weak("Choose a Game Boy Advance or Nintendo DS ROM, a Cartwright project, or drop one here.");
+            ui.weak(
+                "Choose a Game Boy Advance, Nintendo DS or Super Nintendo ROM, or a Cartwright project, or drop one here.",
+            );
             ui.add_space(14.0);
             let button =
                 egui::Button::new(RichText::new("Open…").size(16.0)).min_size(egui::vec2(120.0, 34.0));

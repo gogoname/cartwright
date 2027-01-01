@@ -232,6 +232,7 @@ fn profile(driver: &Sdat) -> DriverProfile {
         frame_rate: FRAME_RATE,
         master_volume: 1.0,
         default_reverb: 0,
+        snes: None,
         params: vec![
             spec(Param::Volume, 0, 127, 127),
             spec(Param::Expression, 0, 127, 127),

@@ -61,6 +61,7 @@ fn project() -> Project {
             frame_rate: 59.7275,
             master_volume: 0.8125,
             default_reverb: 0,
+            snes: None,
             params: vec![ParamSpec { param: Param::Volume, min: 0, max: 127, default: 0 }],
         },
         songs: BTreeMap::from([(SongId(12), song)]),

@@ -19,6 +19,7 @@ fn project() -> Project {
         frame_rate: 60.0,
         master_volume: 1.0,
         default_reverb: 0,
+        snes: None,
         params: Vec::new(),
     };
     let zone = |source| Zone {

@@ -64,6 +64,7 @@ fn project() -> Project {
             frame_rate: FRAME,
             master_volume: 1.0,
             default_reverb: 0,
+            snes: None,
             params: vec![
                 spec(Param::Volume, 0, 127, 0),
                 spec(Param::Pan, -64, 63, 0),

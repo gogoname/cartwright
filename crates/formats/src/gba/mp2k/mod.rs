@@ -176,6 +176,7 @@ fn profile(driver: &Mp2k, mode: detect::SoundMode) -> DriverProfile {
         frame_rate: FRAME_RATE,
         master_volume: f32::from(mode.volume + 1) / 16.0,
         default_reverb: mode.reverb,
+        snes: None,
         params: vec![
             spec(Param::Volume, 0, 127, 0),
             spec(Param::Pan, -64, 63, 0),

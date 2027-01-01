@@ -26,7 +26,7 @@ const MAX_TRACKS: usize = 32;
 const DRUM_CHANNEL: u8 = 9;
 
 /// In the order they're numbered, so only ever add to the end.
-const PRIVATE_PARAMS: [Param; 18] = [
+const PRIVATE_PARAMS: [Param; 29] = [
     Param::LfoSpeed,
     Param::LfoDelay,
     Param::ModType,
@@ -45,6 +45,17 @@ const PRIVATE_PARAMS: [Param; 18] = [
     Param::Decay,
     Param::Sustain,
     Param::Release,
+    Param::LfoFade,
+    Param::TremoloDepth,
+    Param::TremoloSpeed,
+    Param::TremoloDelay,
+    Param::Surround,
+    Param::EchoSend,
+    Param::EchoLeft,
+    Param::EchoRight,
+    Param::EchoDelay,
+    Param::EchoFeedback,
+    Param::EchoFilter,
 ];
 
 /// Settings up to 255 need a second message for their lowest bit.

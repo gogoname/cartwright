@@ -65,6 +65,17 @@ impl Lane {
                 Param::Decay => "Decay",
                 Param::Sustain => "Sustain",
                 Param::Release => "Release",
+                Param::LfoFade => "Vibrato fade-in",
+                Param::TremoloDepth => "Tremolo depth",
+                Param::TremoloSpeed => "Tremolo speed",
+                Param::TremoloDelay => "Tremolo delay",
+                Param::Surround => "Surround",
+                Param::EchoSend => "Echo on or off",
+                Param::EchoLeft => "Echo volume, left",
+                Param::EchoRight => "Echo volume, right",
+                Param::EchoDelay => "Echo delay",
+                Param::EchoFeedback => "Echo feedback",
+                Param::EchoFilter => "Echo filter",
             },
         }
     }
