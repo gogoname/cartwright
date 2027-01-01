@@ -378,7 +378,8 @@ impl App {
         let response = ui.interact(rect, ui.scope_id().with("notes"), Sense::click_and_drag());
         let keys_response = ui.interact(keys, ui.scope_id().with("keys"), Sense::click_and_drag());
         let lane_response = ui.interact(lane, ui.scope_id().with("lane"), Sense::click_and_drag());
-        let (boxing, adding) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        // Either key picks notes one by one.
+        let picking = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         let (pressed, down, erase) =
             ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_down()));
         let hit = pointer.filter(|_| response.contains_pointer()).and_then(|at| grid.hit(track, at));
@@ -386,6 +387,7 @@ impl App {
             && let Some((_, edge)) = hit
         {
             ui.ctx().set_cursor_icon(match edge {
+                _ if picking => CursorIcon::PointingHand,
                 true => CursorIcon::ResizeHorizontal,
                 false => CursorIcon::Grab,
             });
@@ -396,7 +398,7 @@ impl App {
             if response.contains_pointer() {
                 editor.message = None;
                 editor.drag = match hit {
-                    Some((index, _)) if adding => {
+                    Some((index, _)) if picking => {
                         if !editor.selection.remove(&index) {
                             editor.selection.insert(index);
                         }
@@ -415,7 +417,7 @@ impl App {
                             Drag::Move { grabbed, from, ticks: 0, keys: 0, index }
                         })
                     }
-                    None if editor.tool == Tool::Draw && !boxing => {
+                    None if editor.tool == Tool::Draw && !picking => {
                         editor.selection.clear();
                         Some(Drag::Create(Note {
                             start: tick / snap * snap,
@@ -426,7 +428,8 @@ impl App {
                         }))
                     }
                     None => {
-                        let keep = if adding { editor.selection.clone() } else { Selection::new() };
+                        // Missing a note doesn't lose the ones already picked.
+                        let keep = if picking { editor.selection.clone() } else { Selection::new() };
                         let from = (tick, grid.key(at.y));
                         Some(Drag::Box { from, to: from, keep })
                     }
@@ -743,7 +746,7 @@ impl App {
                     "Click to add notes, drag their right edge to resize, right-click to delete (D)",
                 );
                 ui.selectable_value(&mut editor.tool, Tool::Select, "Select")
-                    .on_hover_text("Drag a box around notes (S). With Draw, hold Ctrl to do the same. Shift+click adds single notes");
+                    .on_hover_text("Drag a box around notes (S). With Draw, hold Ctrl to do the same. Ctrl+click picks single notes");
             });
             ui.horizontal(|ui| {
                 ui.weak("Snap");
@@ -775,7 +778,10 @@ impl App {
             if let Some(message) = &editor.message {
                 ui.colored_label(ui.visuals().warn_fg_color, message);
             } else if !editor.selection.is_empty() {
-                ui.weak(format!("{} selected", editor.selection.len()));
+                ui.weak(format!("{} selected", editor.selection.len()))
+                    .on_hover_text("Drag one of them to move them all. Esc to select nothing");
+            } else if !track.notes.is_empty() {
+                ui.weak("Ctrl+click notes to select several");
             }
             if !track.raw.is_empty() {
                 let kinds: std::collections::BTreeSet<_> =

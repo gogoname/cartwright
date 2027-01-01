@@ -1449,6 +1449,29 @@ mod tests {
     }
 
     #[test]
+    fn picking_notes_one_by_one() {
+        let mut window = Window::new();
+        window.click("Track 2");
+        assert!(window.shows("Ctrl+click notes"));
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let pick = |window: &mut Window, tick, key| {
+            let at = window.at(tick, key);
+            window.drag(at, at, ctrl);
+            window.app.editor.selection.iter().copied().collect::<Vec<_>>()
+        };
+        assert_eq!(pick(&mut window, 50, 60), [0]);
+        assert_eq!(pick(&mut window, 150, 64), [0, 1]);
+        assert_eq!(pick(&mut window, 50, 70), [0, 1], "a miss changes nothing");
+        assert_eq!(window.notes(), [(0, 96, 60), (96, 96, 64)], "and adds no note");
+        // Dragging one without Ctrl moves them all.
+        window.drag(window.at(150, 64), window.at(150, 66), Modifiers::NONE);
+        assert_eq!(window.notes(), [(0, 96, 62), (96, 96, 66)]);
+        assert_eq!(pick(&mut window, 50, 62), [1], "picking again takes it out");
+        window.press(Key::Escape);
+        assert!(window.app.editor.selection.is_empty());
+    }
+
+    #[test]
     fn scrolling_sideways() {
         let mut window = Window::new();
         window.click("Track 2");
