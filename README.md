@@ -29,6 +29,7 @@ driver as well as the console.
 | Game Boy Advance | Nintendo's standard driver (MP2K, also called M4A or Sappy) | Pokémon Emerald, The Minish Cap |
 | Nintendo DS | Nintendo's standard format (SDAT) | Mario Kart DS, Pokémon Platinum |
 | Super Nintendo | Nintendo's own driver (N-SPC) | A Link to the Past, Super Mario World, Super Metroid |
+| Super Nintendo | Square's driver, in its later version | Final Fantasy III (VI in Japan) |
 
 Known gaps:
 
@@ -36,7 +37,8 @@ Known gaps:
   supported. If the developers left song names in the game, you'll see them.
 - **SNES:** sound effects are not supported, and games that changed the driver a lot
   may not be recognised. Other companies often wrote their own drivers. Songs have no
-  names, so they are numbered: 205 is song 5 of the game's third set.
+  names, so they are numbered: for Nintendo's driver, 205 is song 5 of the game's
+  third set. Echo and a few other SNES effects are lost when you export to SF2 and MIDI.
 
 ## Get started
 
@@ -112,10 +114,9 @@ music, and `Console` in `crates/engine` to play it.
     cargo test
 
 Tests build their own artificial ROMs. Any of your own games in `roms/` are checked
-too, with exact expectations for Pokémon Emerald, The Minish Cap, Mario Kart DS,
-Pokémon Platinum, A Link to the Past, Super Mario World and Super Metroid. For SNES
-games the tests also run the game's own driver, and compare every note and setting
-with Cartwright's. Git ignores that folder.
+too, with exact expectations for the games listed above. For SNES games the tests also
+run the game's own driver, and compare every note and setting with Cartwright's. Git
+ignores that folder.
 
 On Windows, a deeply nested project folder can exceed the linker's path limit
 ("cannot open file"). Set `CARGO_TARGET_DIR` to a short path if that happens.
