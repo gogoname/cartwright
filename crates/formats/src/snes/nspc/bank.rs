@@ -6,9 +6,9 @@ use cartwright_core::{
     Bank, BankId, Envelope, Instrument, InstrumentId, InstrumentOrigin, Sample, SampleId, Source, Zone,
 };
 
-use super::brr;
 use super::driver::Driver;
 use super::sequence::{DRUM_KITS, FIRST_DRUM_KEY};
+use crate::snes::brr;
 use crate::snes::upload::Memory;
 
 /// Samples a second when played at pitch 0x1000.

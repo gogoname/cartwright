@@ -5,7 +5,6 @@
 //! set has its own songs and often its own instruments.
 
 mod bank;
-mod brr;
 mod driver;
 mod sequence;
 
