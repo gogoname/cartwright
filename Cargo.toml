@@ -9,6 +9,7 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 
 [profile.release]
