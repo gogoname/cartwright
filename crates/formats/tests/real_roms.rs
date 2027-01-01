@@ -126,3 +126,12 @@ fn super_metroid() {
     assert!(project.songs.values().all(|song| song.note_count() > 0));
     assert_notes_resolve(&project);
 }
+
+#[test]
+fn final_fantasy_iii() {
+    let Some(project) = extract("FINAL FANTASY 3") else { return };
+    assert_eq!(project.warnings, Vec::<String>::new());
+    // 63 samples that songs load, 8 that are always there, and noises.
+    assert_eq!((project.songs.len(), project.instruments.len(), project.samples.len()), (83, 82, 71));
+    assert_notes_resolve(&project);
+}

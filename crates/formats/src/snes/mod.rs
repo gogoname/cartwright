@@ -1,5 +1,6 @@
 mod brr;
 pub mod nspc;
+pub mod square;
 mod upload;
 
 use crate::rom::{RomImage, System};

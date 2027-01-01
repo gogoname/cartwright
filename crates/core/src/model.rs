@@ -67,7 +67,7 @@ pub struct DriverProfile {
     pub snes: Option<SnesTables>,
 }
 
-/// What differs between SNES games that share Nintendo's driver.
+/// What differs between SNES games. Some of it is only for Nintendo's driver.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SnesTables {
     /// The first version of the driver, which rounds some things differently.
@@ -133,6 +133,8 @@ pub enum Param {
     TremoloDepth,
     TremoloSpeed,
     TremoloDelay,
+    /// 0 to get louder, 1 quieter and 2 both.
+    TremoloType,
     /// Turns the wave upside down on the left (1), the right (2) or both (3).
     Surround,
     /// 1 sends the track to the echo. The other echo settings are for the whole
@@ -145,6 +147,8 @@ pub enum Param {
     EchoFeedback,
     /// Which of [`SnesTables::echo_filters`] to use.
     EchoFilter,
+    /// 1 makes the pitch follow the sound of the track before.
+    PitchModulation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

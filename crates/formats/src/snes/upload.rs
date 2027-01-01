@@ -119,12 +119,17 @@ impl Memory {
 
     pub fn load(&mut self, rom: Reader, upload: &Upload) {
         for (address, length, offset) in &upload.blocks {
-            let range = usize::from(*address)..usize::from(*address) + usize::from(*length);
-            let Some(bytes) = rom.bytes(*offset, range.len()) else { continue };
-            self.data[range.clone()].copy_from_slice(bytes);
-            for (origin, from) in self.origin[range].iter_mut().zip(*offset..) {
-                *origin = from;
-            }
+            self.place(rom, *address, *offset, *length);
+        }
+    }
+
+    /// Copies part of the ROM here, or nothing if either end of it doesn't fit.
+    pub fn place(&mut self, rom: Reader, address: u16, offset: u32, length: u16) {
+        let range = usize::from(address)..usize::from(address) + usize::from(length);
+        let Some(bytes) = rom.bytes(offset, range.len()).filter(|_| range.end <= MEMORY) else { return };
+        self.data[range.clone()].copy_from_slice(bytes);
+        for (origin, from) in self.origin[range].iter_mut().zip(offset..) {
+            *origin = from;
         }
     }
 

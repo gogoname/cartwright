@@ -69,6 +69,7 @@ impl Lane {
                 Param::TremoloDepth => "Tremolo depth",
                 Param::TremoloSpeed => "Tremolo speed",
                 Param::TremoloDelay => "Tremolo delay",
+                Param::TremoloType => "Tremolo type",
                 Param::Surround => "Surround",
                 Param::EchoSend => "Echo on or off",
                 Param::EchoLeft => "Echo volume, left",
@@ -76,6 +77,7 @@ impl Lane {
                 Param::EchoDelay => "Echo delay",
                 Param::EchoFeedback => "Echo feedback",
                 Param::EchoFilter => "Echo filter",
+                Param::PitchModulation => "Follow track before",
             },
         }
     }

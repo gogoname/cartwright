@@ -1,6 +1,7 @@
 //! Builds small artificial ROMs for tests, so no game data is needed.
 
 use crate::gba;
+use crate::snes::square;
 
 pub const BASE: u32 = 0x0800_0000;
 
@@ -336,6 +337,91 @@ impl SnesCard {
         rom[0x7FC0..0x7FE0].fill(0);
         rom[0x7FC0..0x7FD5].copy_from_slice(b"TEST CARD            ");
         rom[0x7FDC..0x7FE0].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+        rom
+    }
+}
+
+/// A made-up SNES game with a sound driver of Square's kind, which is only its tables.
+/// Instrument 0x20 is a looped square wave of 16 samples, and instrument 0 a click that
+/// is always there.
+pub struct SquareCard {
+    /// Each is the data of up to eight voices.
+    pub songs: Vec<Vec<Vec<u8>>>,
+    /// What the address of the first voice's data is taken to be.
+    pub base: u16,
+}
+
+impl SquareCard {
+    /// Ticks for each of the lengths a note can have.
+    pub const LENGTHS: [u8; 14] = [192, 96, 64, 72, 48, 32, 36, 24, 16, 12, 8, 6, 4, 3];
+    /// For octave 4, from C.
+    const PITCHES: [u16; 12] =
+        [0x0879, 0x08FA, 0x0983, 0x0A14, 0x0AAD, 0x0B50, 0x0BFC, 0x0CB2, 0x0D74, 0x0E41, 0x0F1A, 0x1000];
+
+    fn block(place: u16) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut put = |at: u16, bytes: &[u8]| {
+            let start = usize::from(at - place);
+            data.resize(data.len().max(start + bytes.len()), 0);
+            data[start..start + bytes.len()].copy_from_slice(bytes);
+        };
+        match place {
+            square::ENTRY => {
+                put(square::PITCHES, &Self::PITCHES.map(u16::to_le_bytes).concat());
+                put(square::FILTERS, &[127, 0, 0, 0, 0, 0, 0, 0, 10, 20, 30, 40, 50, 60, 70, 80]);
+                put(square::LENGTHS, &Self::LENGTHS);
+                put(square::COMMANDS, &square::ARGUMENTS);
+            }
+            0x4800 => put(place, &[0xA1, 0x70, 0, 0, 0, 0, 0, 0, 0]),
+            square::FIXED_SAMPLES => put(place, &[0x00, 0x48, 0x00, 0x48]),
+            square::FIXED_ENVELOPES => put(place, &[0xFF, 0xF2]),
+            _ => put(place, &[0, 0]),
+        }
+        data
+    }
+
+    fn song(&self, voices: &[Vec<u8>]) -> Vec<u8> {
+        let mut starts = Vec::new();
+        let mut at = self.base;
+        for voice in voices {
+            starts.push(at);
+            at = at.wrapping_add(voice.len() as u16);
+        }
+        starts.resize(8, at);
+        let header = [self.base, at].into_iter().chain(starts.iter().copied()).chain(starts.iter().copied());
+        header.flat_map(u16::to_le_bytes).chain(voices.concat()).collect()
+    }
+
+    pub fn finish(&self) -> Vec<u8> {
+        const BANK: usize = 0x10000;
+        let mut rom = vec![0; BANK];
+        rom[0xFFC0..0xFFD5].copy_from_slice(b"SQUARE CARD          ");
+        rom[0xFFDC..0xFFE0].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+        rom.extend([0; 12]);
+        rom.extend(square::BLOCKS.map(u16::to_le_bytes).concat());
+        let add = |rom: &mut Vec<u8>, data: &[u8]| {
+            let at = rom.len();
+            rom.extend((data.len() as u16).to_le_bytes());
+            rom.extend(data);
+            // As the console sees it.
+            [at as u8, (at >> 8) as u8, 0xC0 | (at >> 16) as u8]
+        };
+        for (i, place) in square::BLOCKS.into_iter().enumerate() {
+            let [low, high, _] = add(&mut rom, &Self::block(place));
+            rom[BANK + i * 2..][..2].copy_from_slice(&[low, high]);
+        }
+        let wave = add(&mut rom, &[0xB3, 0x77, 0x77, 0x77, 0x77, 0x99, 0x99, 0x99, 0x99]);
+        let songs: Vec<_> = self.songs.iter().map(|voices| add(&mut rom, &self.song(voices))).collect();
+        rom.push(songs.len() as u8);
+        rom.extend(wave);
+        // Where it loops, its tuning and its envelope.
+        rom.extend([0, 0, 0, 0, 0xFF, 0xE0]);
+        rom.extend(songs.concat());
+        for _ in &songs {
+            rom.push(1);
+            rom.extend([0; 31]);
+        }
+        rom.resize(rom.len().next_multiple_of(BANK), 0);
         rom
     }
 }
