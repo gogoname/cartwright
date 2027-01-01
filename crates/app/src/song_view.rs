@@ -52,6 +52,9 @@ impl App {
         if song.tracks.is_empty() {
             ui.add_space(8.0);
             ui.weak("This song has no tracks.");
+            if ui.button("Add track").clicked() {
+                self.actions.push(Action::AddTrack);
+            }
             return;
         }
         let limits = document.console_limits(id);
@@ -131,6 +134,17 @@ impl App {
                         if button.clicked() {
                             self.actions.push(Action::EditTrack(index));
                         }
+                        button.context_menu(|ui| {
+                            for (name, action) in [
+                                ("Edit notes", Action::EditTrack(index)),
+                                ("Make a copy", Action::CopyTrack(index)),
+                                ("Delete", Action::DeleteTrack(index)),
+                            ] {
+                                if ui.button(name).clicked() {
+                                    self.actions.push(action);
+                                }
+                            }
+                        });
                         button.on_hover_text("Click to edit this track's notes");
                     });
                     ui.add(
@@ -147,6 +161,10 @@ impl App {
                 let color = if audible { color } else { ui.visuals().weak_text_color().gamma_multiply(0.5) };
                 draw_track(ui, song, track, lane, &timeline, color, position);
                 seek = seek.or(seek_response(ui, lane, index, &timeline));
+            }
+            ui.add_space(4.0);
+            if ui.button("Add track").clicked() {
+                self.actions.push(Action::AddTrack);
             }
             if let Some(tick) = seek {
                 self.actions.push(Action::Seek(tick));

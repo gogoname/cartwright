@@ -16,12 +16,17 @@ pub enum Filter {
     All,
 }
 
+/// Empty in the game itself, as opposed to a song the user has just started.
+fn blank(song: &Song) -> bool {
+    song.note_count() == 0 && song.origin.is_some()
+}
+
 impl Filter {
     fn accepts(self, song: &Song) -> bool {
         match self {
             // Blank table entries are only worth seeing when asked for.
-            Filter::Music => song.category == Category::Music && song.note_count() > 0,
-            Filter::Effects => song.category == Category::SoundEffect && song.note_count() > 0,
+            Filter::Music => song.category == Category::Music && !blank(song),
+            Filter::Effects => song.category == Category::SoundEffect && !blank(song),
             Filter::Favourites => song.favourite,
             Filter::All => true,
         }
@@ -161,11 +166,17 @@ fn name_cell(
                 if ui.add(egui::Button::new("Rename").shortcut_text("F2")).clicked() {
                     actions.push(Action::StartRename(item));
                 }
-                if let Item::Song(id) = item
-                    && ui.button("Export…").clicked()
-                {
-                    actions.push(Action::SelectSong(id));
-                    actions.push(Action::ExportDialog(Some(Choice::Current)));
+                if let Item::Song(id) = item {
+                    if ui.button("Make a copy").clicked() {
+                        actions.push(Action::CopySong(id));
+                    }
+                    if ui.button("Export…").clicked() {
+                        actions.push(Action::SelectSong(id));
+                        actions.push(Action::ExportDialog(Some(Choice::Current)));
+                    }
+                    if ui.button("Delete").clicked() {
+                        actions.push(Action::DeleteSong(id));
+                    }
                 }
             });
             return Some(response);
@@ -222,6 +233,11 @@ impl App {
             ] {
                 ui.selectable_value(&mut self.browser.filter, filter, name);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("New").on_hover_text("Write a new song with this game's instruments").clicked() {
+                    self.actions.push(Action::NewSong);
+                }
+            });
         });
         ui.add_space(4.0);
 

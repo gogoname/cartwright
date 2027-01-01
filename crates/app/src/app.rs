@@ -36,6 +36,12 @@ pub enum Action {
     PlaySong(SongId),
     SelectInstrument(InstrumentId),
     ToggleFavourite(SongId),
+    NewSong,
+    CopySong(SongId),
+    DeleteSong(SongId),
+    AddTrack,
+    CopyTrack(usize),
+    DeleteTrack(usize),
     EditTrack(usize),
     NameInstrument(InstrumentId, String),
     Undo,
@@ -284,7 +290,7 @@ impl App {
         }
     }
 
-    /// Brings up a song that was just changed, imported or taken away again.
+    /// Brings up a song that was just changed, added or removed.
     fn show_changed_song(&mut self, id: SongId, before: (usize, u32)) {
         let Some(document) = &self.document else { return };
         let songs = &document.project.songs;
@@ -304,6 +310,14 @@ impl App {
                 self.select_song(next);
             }
         }
+    }
+
+    fn add_song(&mut self, song: Song) {
+        let Some(document) = &mut self.document else { return };
+        let id = document.history.add_song(&mut document.project, song);
+        let before = self.snapshot();
+        self.show_changed_song(id, before);
+        self.start_rename(Item::Song(id));
     }
 
     fn import_midi(&mut self, path: &Path) -> Result<()> {
@@ -328,6 +342,25 @@ impl App {
             self.dialog = Some(Dialog::Imported(imported.remarks));
         }
         Ok(())
+    }
+
+    fn new_song(&mut self) {
+        let Some(document) = &self.document else { return };
+        let project = &document.project;
+        // Start from the instruments of the song being looked at.
+        let current = self.song.and_then(|id| project.songs.get(&id));
+        let used = current.and_then(|s| s.tracks.first()?.instrument_at(u32::MAX));
+        let instrument = used.or(self.instrument);
+        let count = project.songs.values().filter(|s| s.origin.is_none()).count();
+        let mut song = Song::blank(format!("New song {}", count + 1), &project.driver, instrument);
+        song.bank = current.and_then(|s| s.bank);
+        if let Some(instrument) = instrument {
+            let program = project.program_of(song.bank, instrument);
+            song.tracks[0].set_instrument(instrument, program, None);
+        }
+        self.set_playing(false);
+        self.add_song(song);
+        self.apply_track_choice(0);
     }
 
     /// Opens a track in the piano roll, zoomed in enough to work on.
@@ -520,6 +553,54 @@ impl App {
                 song.favourite = !song.favourite;
                 None
             })),
+            Action::NewSong => self.new_song(),
+            Action::CopySong(id) => {
+                let song = self.document.as_ref().and_then(|d| d.project.songs.get(&id)).cloned();
+                if let Some(song) = song {
+                    let name = format!("{} copy", song.name);
+                    self.add_song(Song { name, origin: None, ..song });
+                }
+            }
+            Action::DeleteSong(id) => {
+                let before = self.snapshot();
+                if let Some(document) = &mut self.document {
+                    document.history.delete_song(&mut document.project, id);
+                }
+                self.show_changed_song(id, before);
+            }
+            Action::AddTrack => {
+                let Some((document, id)) = self.document.as_ref().zip(self.song) else { return };
+                let Some(song) = document.project.songs.get(&id) else { return };
+                // Copy the instrument of the track being edited; it's easily changed.
+                let count = song.tracks.len();
+                let like = song.tracks.get(self.editor.track).or(song.tracks.first());
+                let instrument = like.and_then(|t| t.instrument_at(u32::MAX)).or(self.instrument);
+                let program = instrument.map_or(0, |i| document.project.program_of(song.bank, i));
+                let volume = document.project.driver.new_track_volume();
+                self.apply_edit(PendingEdit::new(id, "Add track", move |song| {
+                    song.add_track(instrument, program, volume);
+                    None
+                }));
+                self.apply_track_choice(count);
+            }
+            Action::CopyTrack(index) => {
+                let Some(id) = self.song else { return };
+                self.apply_edit(PendingEdit::new(id, "Copy track", move |song| {
+                    let mut track = song.tracks.get(index)?.clone();
+                    track.name = format!("{} copy", track.name);
+                    song.tracks.insert(index + 1, track);
+                    None
+                }));
+            }
+            Action::DeleteTrack(index) => {
+                let Some(id) = self.song else { return };
+                self.apply_edit(PendingEdit::new(id, "Delete track", move |song| {
+                    if index < song.tracks.len() {
+                        song.tracks.remove(index);
+                    }
+                    None
+                }));
+            }
             Action::EditTrack(index) => self.apply_track_choice(index),
             Action::NameInstrument(id, name) => {
                 if let Some(document) = &mut self.document {
@@ -1340,6 +1421,40 @@ mod tests {
         let song = window.song();
         assert_eq!(song.tempo_at(60), 20.0);
         assert_eq!(song.tempo_at(0), song.tempo_at(100));
+    }
+
+    #[test]
+    fn writing_a_new_song() {
+        let mut window = Window::new();
+        window.click("New");
+        assert!(window.app.editor.open && window.app.browser.rename.is_some());
+        window.frame(vec![Event::Text("My tune".into())]);
+        window.press(Key::Enter);
+        assert_eq!((window.app.song, window.name(2)), (Some(SongId(2)), "My tune"));
+        assert!(window.song().loops());
+        window.click_at(window.at(0, 60));
+        assert_eq!(window.notes().len(), 1);
+        window.app.actions.push(Action::AddTrack);
+        window.settle();
+        assert_eq!((window.song().tracks.len(), window.app.editor.track), (2, 1));
+        assert!(window.shows("Track 2"));
+
+        window.app.actions.push(Action::CopySong(SongId(0)));
+        window.settle();
+        window.press(Key::Escape);
+        assert_eq!((window.app.song, window.name(3)), (Some(SongId(3)), "Song 000 copy"));
+        window.app.actions.push(Action::DeleteTrack(0));
+        window.settle();
+        assert_eq!((window.song().tracks.len(), window.name(0)), (2, "Song 000"));
+        window.app.actions.push(Action::DeleteSong(SongId(3)));
+        window.settle();
+        assert_eq!(window.app.song, Some(SongId(2)), "moves to a neighbour");
+        window.command(Key::Z);
+        assert_eq!(window.app.song, Some(SongId(3)), "undo brings it back");
+        while window.app.is_modified() {
+            window.command(Key::Z);
+        }
+        assert_eq!(window.app.document.as_ref().unwrap().project.songs.len(), 2);
     }
 
     #[test]
