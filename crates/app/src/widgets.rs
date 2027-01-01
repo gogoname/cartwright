@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use eframe::egui::{
-    Color32, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
+    Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 /// Distinguishable on both light and dark backgrounds.
@@ -20,9 +23,141 @@ pub fn track_color(track: usize) -> Color32 {
     TRACK_COLORS[track % TRACK_COLORS.len()]
 }
 
+pub fn key_name(key: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[usize::from(key % 12)], i32::from(key / 12) - 1)
+}
+
 pub fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn is_black(key: u8) -> bool {
+    matches!(key % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+pub struct KeyboardOutput {
+    pub response: Response,
+    /// Key under the pressed pointer.
+    pub pressed: Option<u8>,
+}
+
+/// A piano from C1 to C8. `available` keys look playable; `held` ones are lit.
+pub fn keyboard(ui: &mut Ui, available: impl Fn(u8) -> bool, held: impl Fn(u8) -> bool) -> KeyboardOutput {
+    const LOW: u8 = 24;
+    const HIGH: u8 = 108;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), Sense::click_and_drag());
+    let whites = (LOW..=HIGH).filter(|k| !is_black(*k)).count() as f32;
+    let width = rect.width() / whites;
+    let black_size = vec2(width * 0.62, rect.height() * 0.62);
+    let mut white_rects = Vec::new();
+    let mut black_rects = Vec::new();
+    let mut x = rect.left();
+    for key in LOW..=HIGH {
+        if is_black(key) {
+            black_rects
+                .push((key, Rect::from_min_size(pos2(x - black_size.x / 2.0, rect.top()), black_size)));
+        } else {
+            white_rects.push((key, Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height()))));
+            x += width;
+        }
+    }
+
+    let painter = ui.painter_at(rect);
+    let accent = ui.visuals().selection.bg_fill;
+    let bottom = CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 };
+    for (key, key_rect) in &white_rects {
+        let fill = match (held(*key), available(*key)) {
+            (true, _) => accent,
+            (false, true) => Color32::from_gray(245),
+            (false, false) => Color32::from_gray(165),
+        };
+        painter.rect(*key_rect, bottom, fill, Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Middle);
+        if key % 12 == 0 {
+            let at = key_rect.center_bottom() - vec2(0.0, 5.0);
+            painter.text(
+                at,
+                Align2::CENTER_BOTTOM,
+                key_name(*key),
+                FontId::proportional(10.0),
+                Color32::from_gray(70),
+            );
+        }
+    }
+    for (key, key_rect) in &black_rects {
+        let fill = match (held(*key), available(*key)) {
+            (true, _) => accent,
+            (false, true) => Color32::from_gray(30),
+            (false, false) => Color32::from_gray(100),
+        };
+        painter.rect(*key_rect, bottom, fill, Stroke::new(1.0, Color32::from_gray(20)), StrokeKind::Middle);
+    }
+
+    let pressed =
+        response.is_pointer_button_down_on().then(|| response.interact_pointer_pos()).flatten().and_then(
+            |at| black_rects.iter().chain(&white_rects).find(|(_, r)| r.contains(at)).map(|(k, _)| *k),
+        );
+    KeyboardOutput { response, pressed }
+}
+
+/// Typing keys laid out like a piano, as semitones above the current octave's C.
+pub const TYPING_KEYS: [(Key, u8); 13] = [
+    (Key::A, 0),
+    (Key::W, 1),
+    (Key::S, 2),
+    (Key::E, 3),
+    (Key::D, 4),
+    (Key::F, 5),
+    (Key::T, 6),
+    (Key::G, 7),
+    (Key::Y, 8),
+    (Key::H, 9),
+    (Key::U, 10),
+    (Key::J, 11),
+    (Key::K, 12),
+];
+
+/// A sample's outline, with its looped part highlighted.
+pub fn waveform(ui: &mut Ui, pcm: &Arc<[i16]>, loop_start: Option<u32>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
+    if pcm.is_empty() {
+        return response;
+    }
+    let x_of = |index: usize| rect.left() + rect.width() * index as f32 / pcm.len() as f32;
+    let y_of = |value: i16| rect.center().y - f32::from(value) / 32768.0 * (rect.height() / 2.0 - 4.0);
+    let accent = track_color(0);
+    if let Some(start) = loop_start {
+        let looped = Rect::from_min_max(pos2(x_of(start as usize), rect.top()), rect.max);
+        painter.rect_filled(looped, 0.0, accent.gamma_multiply(0.15));
+        painter.vline(looped.left(), rect.y_range(), Stroke::new(1.0, accent));
+        let label = pos2(looped.left() + 5.0, rect.top() + 4.0);
+        painter.text(label, Align2::LEFT_TOP, "Loop", FontId::proportional(11.0), accent);
+    }
+    painter.hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.4)),
+    );
+    let columns = rect.width() as usize;
+    if pcm.len() <= columns * 2 {
+        let points: Vec<Pos2> = pcm.iter().enumerate().map(|(i, v)| pos2(x_of(i), y_of(*v))).collect();
+        painter.add(Shape::line(points, Stroke::new(1.5, accent)));
+    } else {
+        // More samples than pixels: draw each column's range.
+        for column in 0..columns {
+            let from = column * pcm.len() / columns;
+            let to = ((column + 1) * pcm.len() / columns).max(from + 1);
+            let (low, high) =
+                pcm[from..to].iter().fold((i16::MAX, i16::MIN), |(low, high), v| (low.min(*v), high.max(*v)));
+            let (top, bottom) = (y_of(high), y_of(low).max(y_of(high) + 1.0));
+            painter.vline(rect.left() + column as f32, top..=bottom, Stroke::new(1.0, accent));
+        }
+    }
+    response
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +235,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_shows_minutes_and_seconds() {
+    fn names() {
+        assert_eq!([60, 61, 0, 127].map(key_name), ["C4", "C#4", "C-1", "G9"]);
         assert_eq!(clock(125.9), "2:05");
     }
 }

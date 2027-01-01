@@ -1,9 +1,9 @@
-//! The list of songs on the left.
+//! The list of songs or instruments on the left.
 
-use cartwright_core::{Category, Song, SongId};
-use eframe::egui::{self, Align, Layout, Response, ScrollArea, TextEdit, Ui};
+use cartwright_core::{Category, InstrumentId, Project, Song, SongId, Source};
+use eframe::egui::{self, Align, Layout, Response, RichText, ScrollArea, TextEdit, Ui};
 
-use crate::app::{Action, App};
+use crate::app::{Action, App, Tab};
 use crate::widgets::{Icon, clock, icon_button};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,12 +29,48 @@ impl Filter {
 pub struct Browser {
     pub filter: Filter,
     pub song_search: String,
+    pub instrument_search: String,
+    pub only_song_instruments: bool,
 }
 
 impl Default for Browser {
     fn default() -> Self {
-        Self { filter: Filter::Music, song_search: String::new() }
+        Self {
+            filter: Filter::Music,
+            song_search: String::new(),
+            instrument_search: String::new(),
+            only_song_instruments: false,
+        }
     }
+}
+
+pub fn instrument_kind(project: &Project, id: InstrumentId) -> &'static str {
+    let Some(instrument) = project.instruments.get(&id) else { return "" };
+    match instrument.zones.as_slice() {
+        [] => "empty",
+        [zone] => match zone.source {
+            Source::Sample { .. } => "sample",
+            Source::Square { .. } => "square",
+            Source::Wave { .. } => "wave",
+            Source::Noise { .. } => "noise",
+        },
+        _ if instrument.is_drum_kit() => "drums",
+        _ => "multi-sample",
+    }
+}
+
+/// Every instrument a song uses, in order of first appearance by track.
+pub fn song_instruments(song: &Song) -> Vec<InstrumentId> {
+    let mut found = Vec::new();
+    for track in &song.tracks {
+        let programs = track.programs.iter().filter_map(|p| p.instrument);
+        for id in programs.chain(track.notes.iter().filter_map(|n| n.instrument)) {
+            if !found.contains(&id) {
+                found.push(id);
+            }
+        }
+    }
+    found
 }
 
 /// A row's name, filling what is left of the row.
@@ -49,6 +85,21 @@ fn name_cell(ui: &mut Ui, row: f32, name: &str, selected: bool) -> Response {
 impl App {
     pub fn show_browser(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Songs, "Songs"), (Tab::Instruments, "Instruments")] {
+                if ui.selectable_label(self.tab == tab, name).clicked() {
+                    self.actions.push(Action::Tab(tab));
+                }
+            }
+        });
+        ui.separator();
+        match self.tab {
+            Tab::Songs => self.show_song_list(ui),
+            Tab::Instruments => self.show_instrument_list(ui),
+        }
+    }
+
+    fn show_song_list(&mut self, ui: &mut Ui) {
         let Some(document) = &self.document else { return };
         ui.add(
             TextEdit::singleline(&mut self.browser.song_search)
@@ -103,6 +154,52 @@ impl App {
                             self.actions.push(Action::SelectSong(*id));
                         }
                         response.on_hover_text("Double-click to play");
+                    });
+                });
+            }
+        });
+    }
+
+    fn show_instrument_list(&mut self, ui: &mut Ui) {
+        let Some(document) = &self.document else { return };
+        ui.add(
+            TextEdit::singleline(&mut self.browser.instrument_search)
+                .hint_text("Search name or type")
+                .desired_width(f32::INFINITY),
+        );
+        let song = self.song.and_then(|id| document.project.songs.get(&id));
+        ui.add_enabled(
+            song.is_some(),
+            egui::Checkbox::new(&mut self.browser.only_song_instruments, "Only the selected song's"),
+        );
+        ui.add_space(4.0);
+
+        let search = self.browser.instrument_search.trim().to_lowercase();
+        let used = song.filter(|_| self.browser.only_song_instruments).map(song_instruments);
+        let instruments: Vec<(InstrumentId, &str, &str)> = document
+            .project
+            .instruments
+            .iter()
+            .filter(|(id, _)| used.as_ref().is_none_or(|used| used.contains(id)))
+            .map(|(id, i)| (*id, i.name.as_str(), instrument_kind(&document.project, *id)))
+            .filter(|(_, name, kind)| {
+                search.is_empty() || name.to_lowercase().contains(&search) || kind.contains(&search)
+            })
+            .collect();
+        if instruments.is_empty() {
+            ui.weak("No instruments match.");
+            return;
+        }
+        let row = ui.spacing().interact_size.y;
+        let area = ScrollArea::vertical().id_salt("instruments").auto_shrink(false);
+        area.show_rows(ui, row, instruments.len(), |ui, range| {
+            for (id, name, kind) in &instruments[range] {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(*kind).weak().small());
+                        if name_cell(ui, row, name, self.instrument == Some(*id)).clicked() {
+                            self.actions.push(Action::SelectInstrument(*id));
+                        }
                     });
                 });
             }

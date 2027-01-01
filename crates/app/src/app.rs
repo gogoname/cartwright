@@ -2,12 +2,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cartwright_core::project::EXTENSION;
-use cartwright_core::{Category, Song, SongId, Touched};
+use cartwright_core::{Category, InstrumentId, Song, SongId, Touched};
 use cartwright_engine::{Mode, Player};
 use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui, ViewportCommand};
 
 use crate::browser::Browser;
 use crate::document::{Document, Loading};
+use crate::instrument_view::Playing;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Songs,
+    Instruments,
+}
 
 /// Changes requested while drawing, applied once drawing is done.
 #[derive(Clone, Debug)]
@@ -16,8 +23,10 @@ pub enum Action {
     Open(PathBuf),
     Save,
     SaveAs,
+    Tab(Tab),
     SelectSong(SongId),
     PlaySong(SongId),
+    SelectInstrument(InstrumentId),
     ToggleFavourite(SongId),
     Undo,
     Redo,
@@ -55,12 +64,17 @@ pub struct App {
     pub actions: Vec<Action>,
     pub edits: Vec<PendingEdit>,
     pub browser: Browser,
+    pub tab: Tab,
     pub song: Option<SongId>,
+    pub instrument: Option<InstrumentId>,
     pub mode: Mode,
     pub volume: f32,
     pub muted: u32,
     pub soloed: u32,
     pub wants_play: bool,
+    pub playing: Playing,
+    /// Last key tried on an instrument, which decides the sound shown.
+    pub last_key: u8,
     /// The song was edited since it was loaded, so before starting again the player
     /// must work out afresh what sounds at the playhead.
     stale: bool,
@@ -100,12 +114,16 @@ impl App {
             actions: Vec::new(),
             edits: Vec::new(),
             browser: Browser::default(),
+            tab: Tab::Songs,
             song: None,
+            instrument: None,
             mode: Mode::Faithful,
             volume: 0.8,
             muted: 0,
             soloed: 0,
             wants_play: false,
+            playing: Playing::default(),
+            last_key: 60,
             stale: false,
             starting: false,
             loading: None,
@@ -117,11 +135,13 @@ impl App {
     }
 
     fn open_audio(&mut self) {
+        self.playing = Playing::default();
         self.wants_play = false;
         match Player::open() {
             Ok(player) => {
                 self.player = Some(player);
                 self.audio_error = None;
+                self.load_preview();
                 self.load_song(0);
                 self.update_mutes();
                 self.update_volume();
@@ -203,6 +223,10 @@ impl App {
         let (history, project) = (&mut document.history, &mut document.project);
         let touched = if backwards { history.undo(project) } else { history.redo(project) };
         if let Some(Touched::Song(id)) = touched {
+            if self.tab != Tab::Songs {
+                self.release_keys();
+                self.tab = Tab::Songs;
+            }
             self.show_changed_song(id, before);
         }
     }
@@ -226,6 +250,12 @@ impl App {
         }
     }
 
+    fn load_preview(&mut self) {
+        if let (Some(document), Some(player)) = (&self.document, &mut self.player) {
+            player.load_preview(&document.project.driver, &document.bank, self.mode);
+        }
+    }
+
     fn set_playing(&mut self, playing: bool) {
         if playing && !self.wants_play && self.stale {
             self.load_song(self.player.as_ref().map_or(0, |p| p.tick()));
@@ -243,6 +273,7 @@ impl App {
         }
         self.song = Some(id);
         (self.muted, self.soloed) = (0, 0);
+        self.release_keys();
         self.update_mutes();
         self.load_song(0);
         // A song that can't sound shouldn't leave the player "playing".
@@ -251,6 +282,7 @@ impl App {
     }
 
     fn show_document(&mut self, document: Document) {
+        self.release_keys();
         self.set_playing(false);
         let songs = &document.project.songs;
         self.song = None;
@@ -261,8 +293,11 @@ impl App {
             .find(|(_, song)| music(song) && song.duration() >= 10.0)
             .or_else(|| songs.iter().find(|(_, song)| music(song)))
             .map(|(id, _)| *id);
+        self.instrument = document.project.instruments.keys().next().copied();
         self.browser = Browser::default();
+        self.tab = Tab::Songs;
         self.document = Some(document);
+        self.load_preview();
         if let Some(id) = first {
             self.select_song(id);
         }
@@ -298,10 +333,18 @@ impl App {
                 };
             }
             Action::SaveAs => self.save_as(),
+            Action::Tab(tab) => {
+                self.release_keys();
+                self.tab = tab;
+            }
             Action::SelectSong(id) => self.select_song(id),
             Action::PlaySong(id) => {
                 self.select_song(id);
                 self.set_playing(true);
+            }
+            Action::SelectInstrument(id) => {
+                self.release_keys();
+                self.instrument = Some(id);
             }
             Action::ToggleFavourite(id) => self.apply_edit(PendingEdit::new(id, "Star song", |song| {
                 song.favourite = !song.favourite;
@@ -322,7 +365,9 @@ impl App {
             Action::Seek(tick) => self.load_song(tick.into()),
             Action::Reload => {
                 let tick = self.player.as_ref().map_or(0, |p| p.tick());
+                self.release_keys();
                 self.load_song(tick);
+                self.load_preview();
             }
             Action::UpdateMutes => self.update_mutes(),
             Action::UpdateVolume => self.update_volume(),
@@ -456,9 +501,10 @@ impl App {
             egui::Panel::bottom("transport").exact_size(44.0).show(ui, |ui| self.show_transport(ui));
             egui::Panel::left("browser").default_size(290.0).show(ui, |ui| self.show_browser(ui));
         }
-        egui::CentralPanel::default().show(ui, |ui| match &self.document {
-            None => self.show_welcome(ui),
-            Some(_) => self.show_song(ui),
+        egui::CentralPanel::default().show(ui, |ui| match (&self.document, self.tab) {
+            (None, _) => self.show_welcome(ui),
+            (Some(_), Tab::Songs) => self.show_song(ui),
+            (Some(_), Tab::Instruments) => self.show_instrument(ui),
         });
         self.show_dialog(ui.ctx());
 
@@ -747,8 +793,14 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_changes() {
+    fn instruments_and_unsaved_changes() {
         let mut window = Window::new();
+        window.click("Instruments");
+        assert!(window.shows("Sampled 000") && window.shows("Sustain"));
+        window.click("Square 001");
+        assert_eq!(window.app.instrument, Some(InstrumentId(1)));
+        assert!(window.shows("Square wave, 50%"));
+
         window.app.document.as_mut().unwrap().history.mark_unsaved();
         window.app.actions.push(Action::Open("missing.gba".into()));
         window.settle();
