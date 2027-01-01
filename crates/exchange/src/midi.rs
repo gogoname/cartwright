@@ -190,6 +190,24 @@ fn write_out_loops(song: &Song) -> (Song, Option<LoopRange>) {
     (song, Some(shared))
 }
 
+/// How the volume of the whole song changes, from 0 to 127 where that's its loudest.
+/// Other software has no such thing, so each track has to follow it.
+fn whole_volume(project: &Project, song: &Song) -> Vec<Point> {
+    let Some(spec) = project.driver.param(Param::MasterVolume) else { return Vec::new() };
+    let lanes = song.tracks.iter().filter_map(|t| t.automation.get(&Param::MasterVolume));
+    let mut points = vec![Point { tick: 0, value: spec.default }];
+    points.extend(lanes.flatten());
+    points.sort_by_key(|p| p.tick);
+    // Only the last one on a tick counts.
+    points.reverse();
+    points.dedup_by_key(|p| p.tick);
+    points.reverse();
+    let loudest = points.iter().map(|p| p.value).max().unwrap_or(0).max(1);
+    points.iter_mut().for_each(|p| p.value = p.value.max(0) * 127 / loudest);
+    points.dedup_by_key(|p| p.value);
+    if points.len() > 1 { points } else { Vec::new() }
+}
+
 pub fn export(project: &Project, song: &Song, style: Style) -> Result<Vec<u8>> {
     let quarter = u32::from(song.ticks_per_quarter.max(1));
     // Keep a whole number of steps per tick, so nothing is rounded.
@@ -226,8 +244,14 @@ pub fn export(project: &Project, song: &Song, style: Style) -> Result<Vec<u8>> {
     }
     let mut tracks = vec![conductor.finish(song.end(), scale)];
     let channels: Vec<u8> = (0..16).filter(|c| *c != DRUM_CHANNEL).chain([DRUM_CHANNEL]).collect();
+    let whole = if style == Style::Standard { whole_volume(project, song) } else { Vec::new() };
+    let volumes = Volumes::new(style, &project.driver);
     for (index, track) in song.tracks.iter().enumerate() {
-        let mut events = export_track(project, song, track, channels[index % 16], style);
+        let channel = channels[index % 16];
+        let mut events = export_track(project, song, track, channel, style);
+        for point in whole.iter().filter(|p| p.tick == 0 || p.tick < track.end) {
+            events.control(point.tick, 2, channel, 11, volumes.to_midi(point.value));
+        }
         if let (None, Some(range)) = (common, track.loop_range) {
             loop_markers(&mut events, range);
         }
@@ -741,6 +765,8 @@ impl Reader<'_> {
                 let expression = self.volumes.to_game(value.into());
                 channel.set(Param::Expression, tick, expression);
             }
+            // Files from here say this again as the volume of the whole song.
+            11 if self.private && self.project.driver.param(Param::MasterVolume).is_some() => {}
             7 | 11 => {
                 *(if controller == 7 { &mut channel.volume } else { &mut channel.expression }) = value.into();
                 let volume = self.volumes.to_game(channel.volume * channel.expression / 127.0);
