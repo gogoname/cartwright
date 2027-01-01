@@ -25,6 +25,14 @@ impl Behaviour {
                 vibrato_hertz: driver.frame_rate / 512.0,
                 vibrato_cents: 98.0,
             },
+            "nspc" => Self {
+                curved_volume: true,
+                reverb: false,
+                song_volume: false,
+                // Follows the song's ticks. This is for 120 beats a minute.
+                vibrato_hertz: f64::from(driver.ticks_per_quarter) * 2.0 / 256.0,
+                vibrato_cents: 94.0,
+            },
             _ => Self {
                 curved_volume: false,
                 reverb: true,

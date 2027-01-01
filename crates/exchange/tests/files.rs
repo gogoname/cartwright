@@ -272,6 +272,43 @@ fn short_loops_are_written_out_for_other_software() {
     assert_eq!((pan(155), pan(156), pan(168), pan(239)), (Some(-9), Some(9), Some(-9), Some(-9)));
 }
 
+/// The SNES has settings of its own, with finer steps than MIDI's.
+#[test]
+fn snes_songs_come_back_from_midi() {
+    let voice: &[u8] = &[
+        0xE7, 32, 0xE8, 3, 40, 0xED, 101, 0xEE, 4, 200, 0xE1, 0x83, 0xE5, 90, 0xF4, 30, 0xE3, 1, 2, 241,
+        0xEB, 4, 5, 6, 0xF5, 1, 40, 0xD8, 0xF7, 3, 0xF0, 1, 24, 0x7F, 0xA4, 0xF9, 2, 2, 0xA6, 0xE0, 1, 0xA7,
+        0xCA, 0,
+    ];
+    let card = cartwright_formats::testrom::SnesCard {
+        early: false,
+        sets: vec![vec![vec![vec![voice.to_vec(), voice.to_vec()]]]],
+        repeats: true,
+        instruments: [[0, 0x8F, 0xE0, 0, 4, 0], [0x8C, 0xFF, 0xE0, 0, 1, 0]].concat(),
+        drums: vec![],
+    };
+    let rom = cartwright_formats::RomImage::from_bytes(card.finish()).unwrap();
+    let (driver, candidate) = cartwright_formats::detect(&rom).unwrap();
+    let project = driver.extract(&rom, &candidate, &mut |_| {}).unwrap();
+    let song = &project.songs[&SongId(1)];
+    let bytes = midi::export(&project, song, Style::Exact).unwrap();
+    let read = midi::import(&bytes, &project, "file", song.bank, None).unwrap();
+    assert!(read.remarks.is_empty(), "{:?}", read.remarks);
+    for (before, after) in song.tracks.iter().zip(&read.song.tracks) {
+        assert_eq!(heard(before), heard(after));
+        assert_eq!((before.loop_range, before.end), (after.loop_range, after.end));
+        for spec in &project.driver.params {
+            for tick in 0..before.end {
+                let value = |t: &Track| t.value_at(spec.param, tick).unwrap_or(spec.default);
+                assert_eq!(value(before), value(after), "{:?} at {tick}", spec.param);
+            }
+        }
+    }
+    let font = sf2::export(&project, &project.instruments.keys().copied().collect()).unwrap();
+    let midi = midi::export(&project, song, Style::Standard).unwrap();
+    assert!(loudness(&play_elsewhere(&font, &midi, 0.5)) > 0.005);
+}
+
 /// A file as another program might write it: one track, several channels.
 #[test]
 fn midi_from_elsewhere() {

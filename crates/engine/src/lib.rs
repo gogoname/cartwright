@@ -12,6 +12,8 @@ pub mod psg;
 mod render;
 mod sequence;
 mod sequencer;
+/// Facts about the SNES sound driver and chip.
+pub mod snes;
 mod synth;
 
 pub use bank::SoundBank;

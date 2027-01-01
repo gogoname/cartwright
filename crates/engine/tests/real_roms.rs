@@ -5,10 +5,7 @@ use std::sync::Arc;
 
 use cartwright_core::Category;
 use cartwright_engine::{Mode, Sequence, SoundBank, Synth};
-use cartwright_formats::{RomImage, System, detect};
-
-/// Consoles whose songs can be played.
-const PLAYED: [System; 2] = [System::Gba, System::Nds];
+use cartwright_formats::{RomImage, detect};
 
 #[test]
 fn every_song_makes_sound() {
@@ -18,9 +15,6 @@ fn every_song_makes_sound() {
         for entry in entries.flatten() {
             scope.spawn(move || {
                 let Ok(rom) = RomImage::open(&entry.path()) else { return };
-                if !PLAYED.contains(&rom.system) {
-                    return;
-                }
                 // The extractor's own tests check that supported games are recognised.
                 let Some((driver, candidate)) = detect(&rom) else {
                     eprintln!("skipped: {} isn't supported", rom.title);
@@ -59,9 +53,6 @@ fn live_edits_never_disturb_a_song() {
         for entry in entries.flatten() {
             scope.spawn(move || {
                 let Ok(rom) = RomImage::open(&entry.path()) else { return };
-                if !PLAYED.contains(&rom.system) {
-                    return;
-                }
                 // The extractor's own tests check that supported games are recognised.
                 let Some((driver, candidate)) = detect(&rom) else {
                     eprintln!("skipped: {} isn't supported", rom.title);

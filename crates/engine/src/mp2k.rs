@@ -563,7 +563,7 @@ impl Console for Mp2k {
                         let instrument = instrument.or(self.tracks[index].instrument);
                         self.start_note(index, instrument, key, velocity, length);
                     }
-                    Event::Note { .. } => {}
+                    Event::Note { .. } | Event::Glide(..) => {}
                 }
             }
             self.tracks[index].advance_lfo();
@@ -621,7 +621,7 @@ impl Console for Mp2k {
             Sound::Square { sweep: Some(_), .. } => 0,
             Sound::Square { sweep: None, .. } => 1,
             Sound::Wave(_) => 2,
-            Sound::Noise { .. } => 3,
+            Sound::Noise { .. } | Sound::Hiss { .. } => 3,
             Sound::Pulse { .. } => return,
         };
         let current = &self.psg[channel].common;
@@ -662,7 +662,7 @@ impl Console for Mp2k {
         let old = self.sequencer.replace(sequence, |index, _, event| match event {
             Event::Instrument(instrument) => tracks[index].instrument = instrument,
             Event::Param(param, value) => tracks[index].set(param, value),
-            Event::Note { .. } => {}
+            Event::Note { .. } | Event::Glide(..) => {}
         });
         for (state, before) in self.tracks.iter_mut().zip(&before) {
             if state.lfo_speed != 0 && state.mod_depth != 0 {

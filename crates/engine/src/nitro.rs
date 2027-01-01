@@ -571,6 +571,7 @@ impl Console for Nitro {
                     Event::Instrument(instrument) => self.tracks[index].instrument = instrument,
                     Event::Param(Param::MasterVolume, value) => self.main_volume = value,
                     Event::Param(param, value) => self.tracks[index].set(param, value),
+                    Event::Glide(..) => {}
                     Event::Note { length, key, velocity, instrument } => {
                         let instrument = instrument.or(self.tracks[index].instrument);
                         if !silent {
@@ -686,7 +687,7 @@ impl Console for Nitro {
             Event::Instrument(instrument) => tracks[index].instrument = instrument,
             Event::Param(Param::MasterVolume, value) => *main_volume = value,
             Event::Param(param, value) => tracks[index].set(param, value),
-            Event::Note { .. } => {}
+            Event::Note { .. } | Event::Glide(..) => {}
         });
         for (track, before) in self.tracks.iter_mut().zip(&before) {
             // Slides start from the last note played, which hasn't changed.

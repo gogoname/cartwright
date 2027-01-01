@@ -6,7 +6,7 @@ use cartwright_core::DriverProfile;
 
 use crate::sequence::{Event, Sequence};
 use crate::sequencer::{MAX_TRACKS, Sequencer};
-use crate::{Mode, SoundBank, mp2k, nitro};
+use crate::{Mode, SoundBank, mp2k, nitro, snes};
 
 /// Well below anything audible.
 const FILTER_HERTZ: f64 = 5.0;
@@ -28,6 +28,10 @@ pub(crate) trait Console: Send {
     /// Calls back with the track and loudness, 0.0 to 1.0, of each voice.
     fn levels(&self, report: &mut dyn FnMut(usize, f32));
     fn active_voices(&self) -> usize;
+    /// Whether there is still an echo to hear.
+    fn ringing(&self) -> bool {
+        false
+    }
     /// Never allocates or locks.
     fn render(&mut self, out: &mut [[f32; 2]]);
 }
@@ -53,6 +57,7 @@ impl Synth {
         let output_rate = f64::from(output_rate.max(8000));
         let console: Box<dyn Console> = match profile.id.as_str() {
             "nitro" => Box::new(nitro::Nitro::new(profile, bank, sequence, output_rate, mode)),
+            "nspc" => Box::new(snes::Snes::new(profile, bank, sequence, output_rate, mode)),
             _ => Box::new(mp2k::Mp2k::new(profile, bank, sequence, output_rate, mode)),
         };
         Self {
@@ -68,9 +73,9 @@ impl Synth {
         self.console.sequencer().tick
     }
 
-    /// True once every track has ended and every voice has faded.
+    /// True once every track has ended and every voice and echo has faded.
     pub fn finished(&self) -> bool {
-        !self.console.sequencer().any_active() && self.console.active_voices() == 0
+        !self.console.sequencer().any_active() && self.console.active_voices() == 0 && !self.console.ringing()
     }
 
     /// Voices sounding now, for meters and tests.

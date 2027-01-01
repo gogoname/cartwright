@@ -185,6 +185,12 @@ impl Builder<'_> {
                 } else {
                     vec![(ROOT_KEY, root.min(127).into())]
                 };
+                // The same sample may be tuned differently in each instrument.
+                let mut extra = extra;
+                if let Some(rate) = zone.rate.filter(|_| !*fixed_rate) {
+                    let cents = 1200.0 * (rate / self.project.samples[sample].rate).log2();
+                    extra.push((FINE_TUNE, signed(cents)));
+                }
                 parts.push((low, high, extra, stored));
             }
             Source::Pulse { eighths } => {
@@ -200,8 +206,13 @@ impl Builder<'_> {
                     }
                 }
             }
-            // Not played yet.
-            Source::Hiss { .. } => {}
+            Source::Hiss { speed } => {
+                let stored = self.hiss();
+                let rate = cartwright_engine::snes::shape::noise_rate(*speed);
+                // Each value is stored several times over.
+                let cents = 1200.0 * (rate * HISS_HOLD as f64 / stored.rate).log2();
+                parts.push((low, high, pinned(cents), stored));
+            }
             Source::Noise { .. } if matches!(zone.envelope, Envelope::Nitro { .. }) => {
                 let stored = self.hiss();
                 parts.push((low, high, vec![(ROOT_KEY, 60)], stored));
@@ -598,7 +609,32 @@ fn envelope(out: &mut Generators, zone: &Zone, driver: &DriverProfile, wave: boo
             out.push((SUSTAIN, signed((shape::depth(sustain) * 10.0).min(1000.0))));
             out.push((RELEASE, time(if release == 255 { 100.0 } else { fall(release) })));
         }
-        Envelope::Snes { .. } => {}
+        Envelope::Snes { adsr1, adsr2, gain } => {
+            use cartwright_engine::snes::shape;
+            let forever = 100.0;
+            let fall = |speed: u8| shape::fall_seconds(speed).unwrap_or(forever);
+            let (rise, fall, rest) = if adsr1 & 0x80 != 0 {
+                let level = f64::from((adsr2 >> 5) + 1) / 8.0;
+                let decay = fall((adsr1 >> 3 & 14) + 16);
+                let fade = fall(adsr2 & 31);
+                // A fade goes on after the decay, but here there's room for only one
+                // of them. Keep the time it takes to fall by 30 dB, which is about
+                // when it stops being heard.
+                let first = (-20.0 * level.log10()).min(30.0);
+                let both = (decay * first + fade * (30.0 - first)) / 30.0;
+                let steady = adsr2 & 31 == 0;
+                let fall = if steady { decay } else { both };
+                (shape::attack_seconds(adsr1), fall, if steady { centibels(level) } else { 1000 })
+            } else {
+                match gain >> 5 {
+                    0..=3 => (0.0, 0.0, centibels(f64::from(gain) / 128.0)),
+                    4 | 5 => (0.0, fall(gain & 31), 1000),
+                    _ => (64.0 / shape::noise_rate(gain & 31), 0.0, 0),
+                }
+            };
+            out.extend([(ATTACK, time(rise)), (DECAY, time(fall)), (SUSTAIN, rest)]);
+            out.push((RELEASE, time(0.008)));
+        }
         Envelope::Psg { attack, decay, sustain, release } => {
             // Chip volumes move in even steps instead, so quiet notes reach silence
             // sooner. This is right for a typical note.

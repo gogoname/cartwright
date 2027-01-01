@@ -62,7 +62,7 @@ impl TrackEvents {
                             return Some((start, Event::Note { length, key, velocity, instrument }));
                         }
                     }
-                    Event::Param(..) => {}
+                    Event::Param(..) | Event::Glide(..) => {}
                 }
                 None
             })
@@ -82,11 +82,19 @@ impl TrackEvents {
 pub(crate) enum Event {
     Instrument(Option<u32>),
     Param(Param, i32),
-    Note { length: u32, key: u8, velocity: u8, instrument: Option<u32> },
+    /// The setting moves evenly to this value over the tick that follows.
+    Glide(Param, i32),
+    Note {
+        length: u32,
+        key: u8,
+        velocity: u8,
+        instrument: Option<u32>,
+    },
 }
 
 impl Sequence {
     pub fn new(project: &Project, song: &Song, bank: &SoundBank) -> Self {
+        let glides = project.driver.snes.is_some();
         let tracks = song
             .tracks
             .iter()
@@ -98,6 +106,13 @@ impl Sequence {
                 }
                 for (param, lane) in &track.automation {
                     events.extend(lane.iter().map(|p| (p.tick, Event::Param(*param, p.value))));
+                    if glides && matches!(param, Param::Pan | Param::PitchBend) {
+                        // Changes on every tick are one movement, unless a note begins.
+                        let steps = lane.windows(2).filter(|w| w[1].tick == w[0].tick + 1);
+                        let begins = |tick| track.notes.binary_search_by_key(&tick, |n| n.start).is_ok();
+                        let steps = steps.filter(|w| *param == Param::Pan || !begins(w[1].tick));
+                        events.extend(steps.map(|w| (w[0].tick, Event::Glide(*param, w[1].value))));
+                    }
                 }
                 for note in &track.notes {
                     let instrument = note.instrument.and_then(|id| bank.index(id));

@@ -8,11 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use cartwright_core::*;
 use cartwright_exchange::{Style, midi, sf2};
-use cartwright_formats::{RomImage, System, detect};
+use cartwright_formats::{RomImage, detect};
 use common::*;
-
-/// Consoles whose songs can be played.
-const PLAYED: [System; 2] = [System::Gba, System::Nds];
 
 fn for_each_game(check: impl Fn(&Project) + Sync) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../roms");
@@ -22,9 +19,6 @@ fn for_each_game(check: impl Fn(&Project) + Sync) {
             let check = &check;
             scope.spawn(move || {
                 let Ok(rom) = RomImage::open(&entry.path()) else { return };
-                if !PLAYED.contains(&rom.system) {
-                    return;
-                }
                 // The extractor's own tests check that supported games are recognised.
                 let Some((driver, candidate)) = detect(&rom) else {
                     eprintln!("skipped: {} isn't supported", rom.title);
@@ -92,7 +86,9 @@ fn other_software_plays_the_same_music() {
                 let curve = |audio: &[[f32; 2]]| audio.chunks(11_025).map(loudness).collect::<Vec<_>>();
                 let volume = likeness(&curve(&here), &curve(&there));
                 println!("{} {:>4} pitch {pitch:.3} volume {volume:.3}", project.name, id.0);
-                if pitch < 0.85 || volume < 0.98 {
+                // SF2 has no echo, which SNES songs use a lot.
+                let least = if project.driver.snes.is_some() { 0.97 } else { 0.98 };
+                if pitch < 0.85 || volume < least {
                     poor.lock().unwrap().push(id.0);
                 }
             }

@@ -31,6 +31,7 @@ pub(crate) enum Sound {
     Pulse { eighths: u8 },
     Wave([u8; 16]),
     Noise { short: bool },
+    Hiss { speed: u8 },
 }
 
 impl SoundBank {
@@ -68,8 +69,7 @@ impl SoundBank {
                         Source::Pulse { eighths } => Sound::Pulse { eighths: *eighths },
                         Source::Wave { steps } => Sound::Wave(*steps),
                         Source::Noise { short } => Sound::Noise { short: *short },
-                        // Not played yet.
-                        Source::Hiss { .. } => return None,
+                        Source::Hiss { speed } => Sound::Hiss { speed: *speed },
                     };
                     let root_key = zone.root_key.unwrap_or(match &zone.source {
                         Source::Sample { sample, .. } => project.samples[sample].root_key,

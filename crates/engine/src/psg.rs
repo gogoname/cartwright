@@ -148,7 +148,7 @@ impl Oscillator {
                 let level = if step.is_multiple_of(2) { pair >> 4 } else { pair & 15 };
                 f32::from(level) / 7.5 - 1.0
             }
-            Sound::Noise { .. } => high(self.noise & 1 == 0),
+            Sound::Noise { .. } | Sound::Hiss { .. } => high(self.noise & 1 == 0),
             Sound::Sample { .. } | Sound::Pulse { .. } => 0.0,
         }
     }
