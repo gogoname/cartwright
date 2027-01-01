@@ -1,0 +1,21 @@
+[package]
+name = "cartwright-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cartwright-core.workspace = true
+cartwright-engine.workspace = true
+cartwright-formats.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+rfd = "0.18"
+
+[dev-dependencies]
+cartwright-formats.workspace = true
+
+[[bin]]
+name = "cartwright-app"
+path = "src/main.rs"

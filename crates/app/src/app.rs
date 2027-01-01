@@ -1,0 +1,769 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use cartwright_core::project::EXTENSION;
+use cartwright_core::{Category, Song, SongId, Touched};
+use cartwright_engine::{Mode, Player};
+use eframe::egui::{self, Align, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui, ViewportCommand};
+
+use crate::browser::Browser;
+use crate::document::{Document, Loading};
+
+/// Changes requested while drawing, applied once drawing is done.
+#[derive(Clone, Debug)]
+pub enum Action {
+    OpenDialog,
+    Open(PathBuf),
+    Save,
+    SaveAs,
+    SelectSong(SongId),
+    PlaySong(SongId),
+    ToggleFavourite(SongId),
+    Undo,
+    Redo,
+    TogglePlay,
+    Seek(u32),
+    Reload,
+    UpdateMutes,
+    UpdateVolume,
+    Quit,
+}
+
+/// A change to a song requested while drawing.
+pub struct PendingEdit {
+    song: SongId,
+    label: &'static str,
+    edit: Box<dyn FnOnce(&mut Song)>,
+}
+
+impl PendingEdit {
+    pub fn new(song: SongId, label: &'static str, edit: impl FnOnce(&mut Song) + 'static) -> Self {
+        Self { song, label, edit: Box::new(edit) }
+    }
+}
+
+enum Dialog {
+    Error(String),
+    Warnings,
+    /// Unsaved changes stand in the way of this action.
+    Unsaved(Action),
+}
+
+pub struct App {
+    pub document: Option<Document>,
+    pub player: Option<Player>,
+    pub actions: Vec<Action>,
+    pub edits: Vec<PendingEdit>,
+    pub browser: Browser,
+    pub song: Option<SongId>,
+    pub mode: Mode,
+    pub volume: f32,
+    pub muted: u32,
+    pub soloed: u32,
+    pub wants_play: bool,
+    /// The song was edited since it was loaded, so before starting again the player
+    /// must work out afresh what sounds at the playhead.
+    stale: bool,
+    /// Set after asking to play, until the audio thread confirms.
+    starting: bool,
+    loading: Option<Loading>,
+    dialog: Option<Dialog>,
+    audio_error: Option<String>,
+    may_close: bool,
+    title: String,
+}
+
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const REDO_TOO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const SAVE_AS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+
+impl App {
+    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> Self {
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+            style.spacing.button_padding = egui::vec2(8.0, 3.0);
+            style.spacing.interact_size.y = 22.0;
+        });
+        let mut app = Self::without_audio();
+        app.open_audio();
+        app.actions.extend(file.map(Action::Open));
+        app
+    }
+
+    pub fn without_audio() -> Self {
+        Self {
+            document: None,
+            player: None,
+            actions: Vec::new(),
+            edits: Vec::new(),
+            browser: Browser::default(),
+            song: None,
+            mode: Mode::Faithful,
+            volume: 0.8,
+            muted: 0,
+            soloed: 0,
+            wants_play: false,
+            stale: false,
+            starting: false,
+            loading: None,
+            dialog: None,
+            audio_error: None,
+            may_close: false,
+            title: String::new(),
+        }
+    }
+
+    fn open_audio(&mut self) {
+        self.wants_play = false;
+        match Player::open() {
+            Ok(player) => {
+                self.player = Some(player);
+                self.audio_error = None;
+                self.load_song(0);
+                self.update_mutes();
+                self.update_volume();
+            }
+            Err(error) => {
+                self.player = None;
+                self.audio_error = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    /// Solo wins over mute for tracks not soloed, as on a mixing desk.
+    pub fn silenced(&self) -> u32 {
+        self.muted | if self.soloed != 0 { !self.soloed } else { 0 }
+    }
+
+    fn update_mutes(&mut self) {
+        let silenced = self.silenced();
+        if let Some(player) = &mut self.player {
+            player.set_muted(silenced);
+        }
+    }
+
+    fn update_volume(&mut self) {
+        // Hearing is roughly logarithmic; squaring makes the slider feel even.
+        let volume = self.volume * self.volume;
+        if let Some(player) = &mut self.player {
+            player.set_volume(volume);
+        }
+    }
+
+    /// Where playback is in the current song. Each track may loop on its own, so this
+    /// follows the longest.
+    pub fn position(&self) -> u32 {
+        let song = self.document.as_ref().zip(self.song).and_then(|(d, id)| d.project.songs.get(&id));
+        let longest = song.and_then(|s| s.tracks.iter().max_by_key(|t| t.end));
+        longest.map_or(0, |t| t.position(self.player.as_ref().map_or(0, |p| p.tick())))
+    }
+
+    fn apply_edit(&mut self, pending: PendingEdit) {
+        let PendingEdit { song: id, label, edit } = pending;
+        let before = self.snapshot();
+        let Some(document) = &mut self.document else { return };
+        document.history.seal();
+        let result = document.history.edit_song(&mut document.project, id, label, edit);
+        document.history.seal();
+        let Some(((), changed)) = result else { return };
+        if changed && self.song == Some(id) {
+            self.song_changed(before);
+        }
+    }
+
+    /// What has to be known about the current song before changing it.
+    fn snapshot(&self) -> (usize, u32) {
+        let song = self.document.as_ref().zip(self.song).and_then(|(d, id)| d.project.songs.get(&id));
+        (song.map_or(0, |s| s.tracks.len()), self.position())
+    }
+
+    /// Makes the player and views match the current song after it was changed.
+    fn song_changed(&mut self, (tracks, position): (usize, u32)) {
+        let Some((document, id)) = self.document.as_ref().zip(self.song) else { return };
+        let Some(song) = document.project.songs.get(&id) else { return };
+        if song.tracks.len() != tracks {
+            // Mutes go by track number, which may now mean other tracks.
+            (self.muted, self.soloed) = (0, 0);
+            self.actions.push(Action::UpdateMutes);
+        }
+        let updated = self.player.as_mut().is_none_or(|p| p.update(&document.project, &document.bank, song));
+        self.stale = true;
+        if !updated {
+            let end = song.end();
+            self.load_song(position.min(end.saturating_sub(1)).into());
+        }
+    }
+
+    fn undo(&mut self, backwards: bool) {
+        let before = self.snapshot();
+        let Some(document) = &mut self.document else { return };
+        let (history, project) = (&mut document.history, &mut document.project);
+        let touched = if backwards { history.undo(project) } else { history.redo(project) };
+        if let Some(Touched::Song(id)) = touched {
+            self.show_changed_song(id, before);
+        }
+    }
+
+    /// Brings up a song that was just changed.
+    fn show_changed_song(&mut self, id: SongId, before: (usize, u32)) {
+        if self.song == Some(id) {
+            self.song_changed(before);
+        } else {
+            self.select_song(id);
+        }
+    }
+
+    fn load_song(&mut self, tick: u64) {
+        let (Some(document), Some(id), Some(player)) = (&self.document, self.song, &mut self.player) else {
+            return;
+        };
+        self.stale = false;
+        if let Some(song) = document.project.songs.get(&id) {
+            player.load(&document.project, &document.bank, song, self.mode, tick);
+        }
+    }
+
+    fn set_playing(&mut self, playing: bool) {
+        if playing && !self.wants_play && self.stale {
+            self.load_song(self.player.as_ref().map_or(0, |p| p.tick()));
+        }
+        self.wants_play = playing;
+        self.starting = playing;
+        if let Some(player) = &mut self.player {
+            player.play(playing);
+        }
+    }
+
+    fn select_song(&mut self, id: SongId) {
+        if self.song == Some(id) {
+            return;
+        }
+        self.song = Some(id);
+        (self.muted, self.soloed) = (0, 0);
+        self.update_mutes();
+        self.load_song(0);
+        // A song that can't sound shouldn't leave the player "playing".
+        let silent = self.document.as_ref().is_none_or(|d| d.project.songs[&id].note_count() == 0);
+        self.set_playing(self.wants_play && !silent);
+    }
+
+    fn show_document(&mut self, document: Document) {
+        self.set_playing(false);
+        let songs = &document.project.songs;
+        self.song = None;
+        let music = |song: &Song| song.category == Category::Music && song.note_count() > 0;
+        // Start on a proper song rather than a jingle, if there is one.
+        let first = songs
+            .iter()
+            .find(|(_, song)| music(song) && song.duration() >= 10.0)
+            .or_else(|| songs.iter().find(|(_, song)| music(song)))
+            .map(|(id, _)| *id);
+        self.browser = Browser::default();
+        self.document = Some(document);
+        if let Some(id) = first {
+            self.select_song(id);
+        }
+    }
+
+    fn is_modified(&self) -> bool {
+        self.document.as_ref().is_some_and(|d| d.history.is_modified())
+    }
+
+    fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        // Opening or quitting would lose changes, so ask first.
+        if matches!(action, Action::OpenDialog | Action::Open(_) | Action::Quit) && self.is_modified() {
+            self.dialog = Some(Dialog::Unsaved(action));
+            return;
+        }
+        match action {
+            Action::OpenDialog => {
+                let chosen = rfd::FileDialog::new()
+                    .set_title("Open a ROM or project")
+                    .add_filter("ROMs and projects", &["gba", "agb", "bin", EXTENSION])
+                    .add_filter("All files", &["*"])
+                    .pick_file();
+                if let Some(path) = chosen {
+                    self.open(path);
+                }
+            }
+            Action::Open(path) => self.open(path),
+            Action::Save => {
+                match self.document.as_ref().map(|d| d.path.clone()) {
+                    Some(Some(path)) => self.save_to(path),
+                    Some(None) => self.save_as(),
+                    None => {}
+                };
+            }
+            Action::SaveAs => self.save_as(),
+            Action::SelectSong(id) => self.select_song(id),
+            Action::PlaySong(id) => {
+                self.select_song(id);
+                self.set_playing(true);
+            }
+            Action::ToggleFavourite(id) => self.apply_edit(PendingEdit::new(id, "Star song", |song| {
+                song.favourite = !song.favourite;
+            })),
+            Action::Undo => self.undo(true),
+            Action::Redo => self.undo(false),
+            Action::TogglePlay => {
+                let ended = self.document.as_ref().zip(self.song).is_some_and(|(document, id)| {
+                    let song = &document.project.songs[&id];
+                    let tick = self.player.as_ref().map_or(0, |p| p.tick());
+                    !song.loops() && tick >= u64::from(song.end())
+                });
+                if ended && !self.wants_play {
+                    self.load_song(0);
+                }
+                self.set_playing(!self.wants_play);
+            }
+            Action::Seek(tick) => self.load_song(tick.into()),
+            Action::Reload => {
+                let tick = self.player.as_ref().map_or(0, |p| p.tick());
+                self.load_song(tick);
+            }
+            Action::UpdateMutes => self.update_mutes(),
+            Action::UpdateVolume => self.update_volume(),
+            Action::Quit => {
+                self.may_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.loading = Some(Loading::start(path));
+    }
+
+    fn save_as(&mut self) {
+        let Some(document) = &self.document else { return };
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save project")
+            .add_filter("Cartwright project", &[EXTENSION])
+            .set_file_name(&document.suggested_name);
+        if let Some(path) = &document.path {
+            if let Some(folder) = path.parent() {
+                dialog = dialog.set_directory(folder);
+            }
+            if let Some(name) = path.file_name() {
+                dialog = dialog.set_file_name(name.to_string_lossy());
+            }
+        }
+        if let Some(path) = dialog.save_file() {
+            self.save_to(path);
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        if let Some(document) = &mut self.document
+            && let Err(error) = document.save(path)
+        {
+            self.dialog = Some(Dialog::Error(format!("{error:#}")));
+        }
+    }
+
+    /// Everything that happens between frames.
+    pub fn update(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.loading.as_mut().and_then(Loading::poll) {
+            self.loading = None;
+            match result {
+                Ok(document) => self.show_document(*document),
+                Err(error) => self.dialog = Some(Dialog::Error(format!("{error:#}"))),
+            }
+        }
+        if self.loading.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        if self.player.as_ref().is_some_and(Player::failed) {
+            // Usually headphones being plugged in or out; try the new default.
+            self.open_audio();
+        }
+        if let Some(player) = &mut self.player {
+            player.collect();
+            if player.is_playing() {
+                self.starting = false;
+            } else if self.wants_play && !self.starting {
+                self.wants_play = false; // The song reached its end.
+            }
+        }
+        if self.wants_play {
+            ctx.request_repaint();
+        }
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        self.actions.extend(dropped.map(Action::Open));
+
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing && self.is_modified() && !self.may_close {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Unsaved(Action::Quit));
+        }
+
+        if self.dialog.is_none() {
+            self.shortcuts(ctx);
+        }
+
+        let title = match &self.document {
+            Some(d) => {
+                format!("{}{} - Cartwright", if d.history.is_modified() { "*" } else { "" }, d.project.name)
+            }
+            None => "Cartwright".into(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.egui_wants_keyboard_input();
+        ctx.input_mut(|input| {
+            // The longer shortcut first, or plain Save would take it.
+            for (shortcut, action) in
+                [(SAVE_AS, Action::SaveAs), (SAVE, Action::Save), (OPEN, Action::OpenDialog)]
+            {
+                if input.consume_shortcut(&shortcut) {
+                    self.actions.push(action);
+                }
+            }
+            // While typing, these belong to the text box.
+            if !typing {
+                for (shortcut, action) in
+                    [(REDO_TOO, Action::Redo), (UNDO, Action::Undo), (REDO, Action::Redo)]
+                {
+                    if input.consume_shortcut(&shortcut) {
+                        self.actions.push(action);
+                    }
+                }
+            }
+            if !typing && self.song.is_some() {
+                if input.consume_key(Modifiers::NONE, Key::Space) {
+                    self.actions.push(Action::TogglePlay);
+                }
+                if input.consume_key(Modifiers::NONE, Key::Home) {
+                    self.actions.push(Action::Seek(0));
+                }
+            }
+        });
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui) {
+        egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
+        if self.document.is_some() {
+            egui::Panel::bottom("transport").exact_size(44.0).show(ui, |ui| self.show_transport(ui));
+            egui::Panel::left("browser").default_size(290.0).show(ui, |ui| self.show_browser(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| match &self.document {
+            None => self.show_welcome(ui),
+            Some(_) => self.show_song(ui),
+        });
+        self.show_dialog(ui.ctx());
+
+        for edit in std::mem::take(&mut self.edits) {
+            self.apply_edit(edit);
+            ui.ctx().request_repaint();
+        }
+        // Once the pointer and keyboard are at rest, later edits undo separately.
+        let busy = ui.ctx().egui_wants_keyboard_input() || ui.input(|i| i.pointer.any_down());
+        if let Some(document) = self.document.as_mut().filter(|_| !busy) {
+            document.history.seal();
+        }
+        for action in std::mem::take(&mut self.actions) {
+            self.apply(action, ui.ctx());
+            // Actions may change what was just drawn.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn show_menu(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Open…").on_hover_text("Open a ROM or project (Ctrl+O)").clicked() {
+                self.actions.push(Action::OpenDialog);
+            }
+            ui.add_enabled_ui(self.document.is_some(), |ui| {
+                if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+                    self.actions.push(Action::Save);
+                }
+                if ui.button("Save as…").on_hover_text("Ctrl+Shift+S").clicked() {
+                    self.actions.push(Action::SaveAs);
+                }
+            });
+            if let Some(document) = &self.document {
+                ui.separator();
+                for (name, keys, label, action) in [
+                    ("Undo", "Ctrl+Z", document.history.undo_label(), Action::Undo),
+                    ("Redo", "Ctrl+Y", document.history.redo_label(), Action::Redo),
+                ] {
+                    let hint = format!("{name}: {} ({keys})", label.unwrap_or("nothing yet"));
+                    let button = ui.add_enabled(label.is_some(), egui::Button::new(name));
+                    if button.on_hover_text(hint).clicked() {
+                        self.actions.push(action);
+                    }
+                }
+            }
+            if let Some(document) = &self.document {
+                ui.separator();
+                ui.strong(&document.project.name);
+                let state = match (&document.path, document.history.is_modified()) {
+                    (_, true) => "unsaved changes",
+                    (None, false) => "not saved yet",
+                    (Some(_), false) => "",
+                };
+                ui.weak(state);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(document) = &self.document
+                    && !document.project.warnings.is_empty()
+                    && ui
+                        .button(format!("{} warnings", document.project.warnings.len()))
+                        .on_hover_text("Extraction warnings")
+                        .clicked()
+                {
+                    self.dialog = Some(Dialog::Warnings);
+                }
+                if let Some(error) = self.audio_error.clone() {
+                    if ui.button("Try again").clicked() {
+                        self.open_audio();
+                    }
+                    ui.colored_label(ui.visuals().error_fg_color, format!("No sound: {error}"));
+                }
+                if let Some(loading) = &self.loading {
+                    ui.add(egui::ProgressBar::new(loading.progress).desired_width(140.0));
+                    ui.label(format!("Reading {}", loading.name));
+                }
+            });
+        });
+        ui.add_space(2.0);
+    }
+
+    fn show_welcome(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.35);
+            ui.label(RichText::new("Open a game to hear its music").size(24.0));
+            ui.add_space(6.0);
+            ui.weak("Choose a Game Boy Advance ROM, a Cartwright project, or drop one here.");
+            ui.add_space(14.0);
+            let button =
+                egui::Button::new(RichText::new("Open…").size(16.0)).min_size(egui::vec2(120.0, 34.0));
+            if ui.add_enabled(self.loading.is_none(), button).clicked() {
+                self.actions.push(Action::OpenDialog);
+            }
+        });
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.take() else { return };
+        let mut keep = true;
+        let response = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            match &dialog {
+                Dialog::Error(message) => {
+                    ui.heading("That didn't work");
+                    ui.add_space(6.0);
+                    ui.label(message);
+                    ui.add_space(10.0);
+                    keep = !ui.button("Close").clicked();
+                }
+                Dialog::Warnings => {
+                    ui.heading("Extraction warnings");
+                    ui.add_space(6.0);
+                    let warnings = self.document.as_ref().map_or(&[][..], |d| &d.project.warnings);
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for warning in warnings {
+                            ui.label(warning);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    keep = !ui.button("Close").clicked();
+                }
+                Dialog::Unsaved(action) => {
+                    ui.heading("Save your changes first?");
+                    ui.add_space(6.0);
+                    ui.label("Changes since the last save will be lost otherwise.");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            keep = false;
+                            self.apply(Action::Save, ctx);
+                            // Cancelling the file dialog or failing to save stops here.
+                            if !self.is_modified() {
+                                self.actions.push(action.clone());
+                            }
+                        }
+                        if ui.button("Don't save").clicked() {
+                            keep = false;
+                            if let Some(document) = &mut self.document {
+                                document.history.mark_saved();
+                            }
+                            self.actions.push(action.clone());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+            }
+        });
+        // Something above may have raised a new dialog, such as a failed save.
+        if keep && !response.should_close() && self.dialog.is_none() {
+            self.dialog = Some(dialog);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cartwright_formats::testrom::{TestRom, voice};
+    use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    /// Drives the real interface without a window.
+    struct Window {
+        ctx: egui::Context,
+        app: App,
+        texts: Vec<(String, Rect)>,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let mut rom = TestRom::default();
+            let sample = rom.sample(8000, Some(0), &[100; 64]);
+            let voices = rom.add(
+                &[voice(0, 60, 0, 0, sample, [255, 0, 255, 0]), voice(1, 60, 0, 0, 2, [0, 0, 15, 0])]
+                    .concat(),
+            );
+            let track = rom.add(&[0xBD, 0, 0xBE, 127, 0xFF, 60, 127, 0xB0, 0xFF, 64, 0xB0, 0xB1]);
+            rom.song(voices, 0, &[track, track, track]);
+            rom.song(voices, 0, &[track, track, track]);
+            let path =
+                std::env::temp_dir().join(format!("cartwright-ui-{}-{:p}.gba", std::process::id(), &rom));
+            std::fs::write(&path, rom.finish()).unwrap();
+            let mut app = App::without_audio();
+            app.actions.push(Action::Open(path.clone()));
+            let mut window = Self { ctx: egui::Context::default(), app, texts: Vec::new() };
+            while window.app.document.is_none() {
+                window.frame(Vec::new());
+                assert!(window.app.dialog.is_none(), "loading failed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::remove_file(path).unwrap();
+            window.settle();
+            window
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let Self { ctx, app, texts } = self;
+            let mut output = ctx.run_ui(input, |ui| {
+                app.update(ui.ctx());
+                app.draw(ui);
+            });
+            output.textures_delta.clear();
+            texts.clear();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
+                }
+            }
+        }
+
+        fn settle(&mut self) {
+            (0..3).for_each(|_| self.frame(Vec::new()));
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            self.texts.iter().any(|(t, _)| t.contains(text))
+        }
+
+        fn click_at(&mut self, at: Pos2) {
+            self.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                let button = PointerButton::Primary;
+                self.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            self.settle();
+        }
+
+        fn click(&mut self, text: &str) {
+            let found = self.texts.iter().find(|(t, _)| t == text);
+            let at = found.unwrap_or_else(|| panic!("no {text:?} among {:?}", self.texts)).1.center();
+            self.click_at(at);
+        }
+    }
+
+    #[test]
+    fn browse_mute_and_favourite() {
+        let mut window = Window::new();
+        assert!(window.shows("TESTGAME") && window.shows("Track 3"));
+        window.click("Song 001");
+        assert_eq!(window.app.song, Some(SongId(1)));
+        window.click("M");
+        assert_eq!(window.app.silenced(), 0b001);
+        window.click("S");
+        assert_eq!(window.app.silenced(), !0b001 | 0b001);
+        assert!(!window.app.is_modified());
+        let row = window.texts.iter().find(|(t, r)| t == "Song 001" && r.top() < 700.0).unwrap().1;
+        window.click_at(Pos2::new(row.left() - 18.0, row.center().y));
+        assert!(window.app.document.as_ref().unwrap().project.songs[&SongId(1)].favourite);
+        assert!(window.app.is_modified() && window.shows("unsaved changes"));
+        window.click("Starred");
+        assert!(!window.shows("Song 000"));
+    }
+
+    #[test]
+    fn edits_count_from_the_next_start() {
+        let mut window = Window::new();
+        assert!(!window.app.stale);
+        window.app.edits.push(PendingEdit::new(SongId(0), "Add note", |song| {
+            let note =
+                cartwright_core::Note { start: 0, length: 90, key: 72, velocity: 100, instrument: None };
+            song.tracks[0].add_notes(vec![note]);
+        }));
+        window.settle();
+        assert!(window.app.stale, "a note drawn under the playhead must be picked up");
+    }
+
+    #[test]
+    fn unsaved_changes() {
+        let mut window = Window::new();
+        window.app.document.as_mut().unwrap().history.mark_unsaved();
+        window.app.actions.push(Action::Open("missing.gba".into()));
+        window.settle();
+        assert!(window.shows("Save your changes first?"));
+        window.click("Cancel");
+        assert!(window.app.is_modified() && window.app.loading.is_none());
+
+        window.app.actions.push(Action::Open("missing.gba".into()));
+        window.settle();
+        window.click("Don't save");
+        while window.app.dialog.is_none() {
+            window.frame(Vec::new());
+        }
+        window.settle();
+        assert!(window.shows("That didn't work"));
+        assert!(window.app.document.is_some(), "a failed open keeps the current project");
+    }
+}
